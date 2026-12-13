@@ -700,6 +700,41 @@ void* BuildSearchRoomPayload(ContextObject& ctx, CallbackPayload& p,
         for (int i = 0; i < room_count; ++i) {
             guest_rooms[i] = p.room_data_external[i];
             guest_rooms[i].next = (i + 1 < room_count) ? &guest_rooms[i + 1] : nullptr;
+            if (guest_rooms[i].ownerNpId) {
+                auto* g_owner = GuestMemoryPool::Allocate<Libraries::Np::OrbisNpId>();
+                *g_owner = *guest_rooms[i].ownerNpId;
+                guest_rooms[i].ownerNpId = g_owner;
+            }
+            if (guest_rooms[i].roomGroup && guest_rooms[i].roomGroups > 0) {
+                auto* g_grp =
+                    GuestMemoryPool::Allocate<OrbisNpMatching2RoomGroupInfo>(guest_rooms[i].roomGroups);
+                std::memcpy(g_grp, guest_rooms[i].roomGroup,
+                            sizeof(OrbisNpMatching2RoomGroupInfo) * guest_rooms[i].roomGroups);
+                guest_rooms[i].roomGroup = g_grp;
+            }
+            if (guest_rooms[i].externalSearchIntAttr && guest_rooms[i].externalSearchIntAttrs > 0) {
+                auto* g_int = GuestMemoryPool::Allocate<OrbisNpMatching2IntAttr>(
+                    guest_rooms[i].externalSearchIntAttrs);
+                std::memcpy(g_int, guest_rooms[i].externalSearchIntAttr,
+                            sizeof(OrbisNpMatching2IntAttr) * guest_rooms[i].externalSearchIntAttrs);
+                guest_rooms[i].externalSearchIntAttr = g_int;
+            }
+            auto copy_bin_array = [](OrbisNpMatching2BinAttr*& ptr, u64 num) {
+                if (!ptr || num == 0) return;
+                auto* g_arr = GuestMemoryPool::Allocate<OrbisNpMatching2BinAttr>(num);
+                for (u64 k = 0; k < num; ++k) {
+                    g_arr[k] = ptr[k];
+                    if (ptr[k].data && ptr[k].dataSize > 0) {
+                        void* g_buf = GuestMemoryPool::Allocate(ptr[k].dataSize);
+                        std::memcpy(g_buf, ptr[k].data, ptr[k].dataSize);
+                        g_arr[k].data = static_cast<u8*>(g_buf);
+                    }
+                }
+                ptr = g_arr;
+            };
+            copy_bin_array(guest_rooms[i].externalSearchBinAttr,
+                           guest_rooms[i].externalSearchBinAttrs);
+            copy_bin_array(guest_rooms[i].externalBinAttr, guest_rooms[i].externalBinAttrs);
         }
         guest_resp->roomDataExt = guest_rooms;
     } else {
@@ -962,14 +997,56 @@ void* BuildGetRoomDataExternalListPayload(ContextObject& ctx, CallbackPayload& p
         build_bin(r.external_bin_attrs(), dst.externalBinAttr, dst.externalBinAttrs);
     }
 
-    p.room_data_external_list_response =
-        std::make_unique<OrbisNpMatching2GetRoomDataExternalListResponse>();
-    auto& out = *p.room_data_external_list_response;
-    out = OrbisNpMatching2GetRoomDataExternalListResponse{};
-    out.roomDataExternal = p.room_data_external.empty() ? nullptr : p.room_data_external.data();
-    out.roomDataExternalNum = static_cast<u64>(p.room_data_external.size());
+    auto* guest_resp =
+        GuestMemoryPool::Allocate<OrbisNpMatching2GetRoomDataExternalListResponse>();
+    guest_resp->roomDataExternalNum = static_cast<u64>(room_count);
+    if (room_count > 0) {
+        auto* guest_rooms = GuestMemoryPool::Allocate<OrbisNpMatching2RoomDataExternal>(room_count);
+        for (int i = 0; i < room_count; ++i) {
+            guest_rooms[i] = p.room_data_external[i];
+            guest_rooms[i].next = (i + 1 < room_count) ? &guest_rooms[i + 1] : nullptr;
+            if (guest_rooms[i].ownerNpId) {
+                auto* g_owner = GuestMemoryPool::Allocate<Libraries::Np::OrbisNpId>();
+                *g_owner = *guest_rooms[i].ownerNpId;
+                guest_rooms[i].ownerNpId = g_owner;
+            }
+            if (guest_rooms[i].roomGroup && guest_rooms[i].roomGroups > 0) {
+                auto* g_grp =
+                    GuestMemoryPool::Allocate<OrbisNpMatching2RoomGroupInfo>(guest_rooms[i].roomGroups);
+                std::memcpy(g_grp, guest_rooms[i].roomGroup,
+                            sizeof(OrbisNpMatching2RoomGroupInfo) * guest_rooms[i].roomGroups);
+                guest_rooms[i].roomGroup = g_grp;
+            }
+            if (guest_rooms[i].externalSearchIntAttr && guest_rooms[i].externalSearchIntAttrs > 0) {
+                auto* g_int = GuestMemoryPool::Allocate<OrbisNpMatching2IntAttr>(
+                    guest_rooms[i].externalSearchIntAttrs);
+                std::memcpy(g_int, guest_rooms[i].externalSearchIntAttr,
+                            sizeof(OrbisNpMatching2IntAttr) * guest_rooms[i].externalSearchIntAttrs);
+                guest_rooms[i].externalSearchIntAttr = g_int;
+            }
+            auto copy_bin_array = [](OrbisNpMatching2BinAttr*& ptr, u64 num) {
+                if (!ptr || num == 0) return;
+                auto* g_arr = GuestMemoryPool::Allocate<OrbisNpMatching2BinAttr>(num);
+                for (u64 k = 0; k < num; ++k) {
+                    g_arr[k] = ptr[k];
+                    if (ptr[k].data && ptr[k].dataSize > 0) {
+                        void* g_buf = GuestMemoryPool::Allocate(ptr[k].dataSize);
+                        std::memcpy(g_buf, ptr[k].data, ptr[k].dataSize);
+                        g_arr[k].data = static_cast<u8*>(g_buf);
+                    }
+                }
+                ptr = g_arr;
+            };
+            copy_bin_array(guest_rooms[i].externalSearchBinAttr,
+                           guest_rooms[i].externalSearchBinAttrs);
+            copy_bin_array(guest_rooms[i].externalBinAttr, guest_rooms[i].externalBinAttrs);
+        }
+        guest_resp->roomDataExternal = guest_rooms;
+    } else {
+        guest_resp->roomDataExternal = nullptr;
+    }
 
-    p.request_data = p.room_data_external_list_response.get();
+    p.request_data = guest_resp;
     return p.request_data;
 }
 
@@ -1065,14 +1142,52 @@ void* BuildGetRoomDataExternalListPayloadA(ContextObject& ctx, CallbackPayload& 
         build_bin(r.external_bin_attrs(), dst.externalBinAttr, dst.externalBinAttrs);
     }
 
-    p.room_data_external_list_response_a =
-        std::make_unique<OrbisNpMatching2GetRoomDataExternalListResponseA>();
-    auto& out = *p.room_data_external_list_response_a;
-    out = OrbisNpMatching2GetRoomDataExternalListResponseA{};
-    out.roomDataExternal = p.room_data_external_a.empty() ? nullptr : p.room_data_external_a.data();
-    out.roomDataExternalNum = static_cast<u64>(p.room_data_external_a.size());
+    auto* guest_resp =
+        GuestMemoryPool::Allocate<OrbisNpMatching2GetRoomDataExternalListResponseA>();
+    guest_resp->roomDataExternalNum = static_cast<u64>(room_count);
+    if (room_count > 0) {
+        auto* guest_rooms =
+            GuestMemoryPool::Allocate<OrbisNpMatching2RoomDataExternalA>(room_count);
+        for (int i = 0; i < room_count; ++i) {
+            guest_rooms[i] = p.room_data_external_a[i];
+            guest_rooms[i].next = (i + 1 < room_count) ? &guest_rooms[i + 1] : nullptr;
+            if (guest_rooms[i].roomGroup && guest_rooms[i].roomGroups > 0) {
+                auto* g_grp =
+                    GuestMemoryPool::Allocate<OrbisNpMatching2RoomGroupInfo>(guest_rooms[i].roomGroups);
+                std::memcpy(g_grp, guest_rooms[i].roomGroup,
+                            sizeof(OrbisNpMatching2RoomGroupInfo) * guest_rooms[i].roomGroups);
+                guest_rooms[i].roomGroup = g_grp;
+            }
+            if (guest_rooms[i].externalSearchIntAttr && guest_rooms[i].externalSearchIntAttrs > 0) {
+                auto* g_int = GuestMemoryPool::Allocate<OrbisNpMatching2IntAttr>(
+                    guest_rooms[i].externalSearchIntAttrs);
+                std::memcpy(g_int, guest_rooms[i].externalSearchIntAttr,
+                            sizeof(OrbisNpMatching2IntAttr) * guest_rooms[i].externalSearchIntAttrs);
+                guest_rooms[i].externalSearchIntAttr = g_int;
+            }
+            auto copy_bin_array = [](OrbisNpMatching2BinAttr*& ptr, u64 num) {
+                if (!ptr || num == 0) return;
+                auto* g_arr = GuestMemoryPool::Allocate<OrbisNpMatching2BinAttr>(num);
+                for (u64 k = 0; k < num; ++k) {
+                    g_arr[k] = ptr[k];
+                    if (ptr[k].data && ptr[k].dataSize > 0) {
+                        void* g_buf = GuestMemoryPool::Allocate(ptr[k].dataSize);
+                        std::memcpy(g_buf, ptr[k].data, ptr[k].dataSize);
+                        g_arr[k].data = static_cast<u8*>(g_buf);
+                    }
+                }
+                ptr = g_arr;
+            };
+            copy_bin_array(guest_rooms[i].externalSearchBinAttr,
+                           guest_rooms[i].externalSearchBinAttrs);
+            copy_bin_array(guest_rooms[i].externalBinAttr, guest_rooms[i].externalBinAttrs);
+        }
+        guest_resp->roomDataExternal = guest_rooms;
+    } else {
+        guest_resp->roomDataExternal = nullptr;
+    }
 
-    p.request_data = p.room_data_external_list_response_a.get();
+    p.request_data = guest_resp;
     return p.request_data;
 }
 
@@ -1472,77 +1587,58 @@ void* BuildRoomMessagePayload(CallbackPayload& p, bool a_variant, OrbisNpMatchin
                               const MemberCache* srcMember, const std::vector<u8>& msg) {
     p.Reset();
 
-    p.room_message_dst = std::make_unique<OrbisNpMatching2RoomMessageDestination>();
-    *p.room_message_dst = {};
+    auto* g_dst = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMessageDestination>();
     if (castType == ORBIS_NP_MATCHING2_CASTTYPE_UNICAST && !dstMembers.empty()) {
-        p.room_message_dst->unicastTarget = dstMembers.front();
+        g_dst->unicastTarget = dstMembers.front();
     } else if (castType == ORBIS_NP_MATCHING2_CASTTYPE_MULTICAST && !dstMembers.empty()) {
-        p.room_message_multicast_members = dstMembers;
-        p.room_message_dst->multicastTarget.memberId = p.room_message_multicast_members.data();
-        p.room_message_dst->multicastTarget.memberIdNum = p.room_message_multicast_members.size();
+        auto* g_mems = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMemberId>(dstMembers.size());
+        std::memcpy(g_mems, dstMembers.data(),
+                    sizeof(OrbisNpMatching2RoomMemberId) * dstMembers.size());
+        g_dst->multicastTarget.memberId = g_mems;
+        g_dst->multicastTarget.memberIdNum = dstMembers.size();
     }
 
-    p.room_message_data = msg;
-    void* msg_ptr = p.room_message_data.empty() ? nullptr : p.room_message_data.data();
+    void* g_msg = nullptr;
+    if (!msg.empty()) {
+        g_msg = GuestMemoryPool::Allocate(msg.size());
+        std::memcpy(g_msg, msg.data(), msg.size());
+    }
 
     LOG_INFO(Lib_NpMatching2,
-             "variant={} cast={} dstN={} srcMember={} srcMid={} "
-             "srcAccount={} srcPlatform={} msg={} msgLen={} preview=[{}]",
-             a_variant ? "A" : "regular", castType, dstMembers.size(), fmt::ptr(srcMember),
-             srcMember ? srcMember->member_id : 0, srcMember ? srcMember->account_id : 0,
-             srcMember ? static_cast<s32>(srcMember->platform) : 0, fmt::ptr(msg_ptr), msg.size(),
+             "variant={} cast={} dstN={} srcMid={} msg={} msgLen={} preview=[{}]",
+             a_variant ? "A" : "regular", castType, dstMembers.size(),
+             srcMember ? srcMember->member_id : 0, fmt::ptr(g_msg), msg.size(),
              HexPreview(msg.data(), msg.size(), 32));
 
     if (a_variant) {
-        p.room_message_info_a = std::make_unique<OrbisNpMatching2RoomMessageInfoA>();
-        auto& info = *p.room_message_info_a;
-        info = {};
-        info.filtered = false;
-        info.castType = castType;
+        auto* g_info = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMessageInfoA>();
+        g_info->filtered = false;
+        g_info->castType = castType;
         if (srcMember) {
-            info.srcMember.accountId = srcMember->account_id;
-            info.srcMember.platform = srcMember->platform;
-            info.srcMemberOnlineId = srcMember->np_id.handle;
+            g_info->srcMember.accountId = srcMember->account_id;
+            g_info->srcMember.platform = srcMember->platform;
+            g_info->srcMemberOnlineId = srcMember->np_id.handle;
         }
-        info.dst = p.room_message_dst.get();
-        info.msg = msg_ptr;
-        info.msgLen = p.room_message_data.size();
-        p.room_message_callback_data = p.room_message_info_a.get();
-        LOG_INFO(Lib_NpMatching2,
-                 "RoomMessageInfoA: info={} dst={} srcMember={} msg={} "
-                 "msgLen={} account={} platform={} onlineId='{}'",
-                 fmt::ptr(&info), fmt::ptr(info.dst), fmt::ptr(&info.srcMember), fmt::ptr(info.msg),
-                 info.msgLen, info.srcMember.accountId, static_cast<s32>(info.srcMember.platform),
-                 srcMember ? std::string_view(srcMember->np_id.handle.data,
-                                              strnlen(srcMember->np_id.handle.data,
-                                                      Libraries::Np::ORBIS_NP_ONLINEID_MAX_LENGTH))
-                           : std::string_view{});
+        g_info->dst = g_dst;
+        g_info->msg = g_msg;
+        g_info->msgLen = msg.size();
+        p.room_message_callback_data = g_info;
         return p.room_message_callback_data;
     }
 
-    p.room_message_src_npid = std::make_unique<Libraries::Np::OrbisNpId>();
-    *p.room_message_src_npid = {};
+    auto* g_src_npid = GuestMemoryPool::Allocate<Libraries::Np::OrbisNpId>();
     if (srcMember) {
-        *p.room_message_src_npid = srcMember->np_id;
+        *g_src_npid = srcMember->np_id;
     }
 
-    p.room_message_info = std::make_unique<OrbisNpMatching2RoomMessageInfo>();
-    auto& info = *p.room_message_info;
-    info = {};
-    info.filtered = false;
-    info.castType = castType;
-    info.dst = p.room_message_dst.get();
-    info.srcMember = p.room_message_src_npid.get();
-    info.msg = msg_ptr;
-    info.msgLen = static_cast<u32>(p.room_message_data.size());
-    p.room_message_callback_data = p.room_message_info.get();
-    LOG_DEBUG(Lib_NpMatching2, "Payload: info={} dst={} srcNpId={} msg={} msgLen={} onlineId='{}'",
-              fmt::ptr(&info), fmt::ptr(info.dst), fmt::ptr(info.srcMember), fmt::ptr(info.msg),
-              info.msgLen,
-              srcMember ? std::string_view(srcMember->np_id.handle.data,
-                                           strnlen(srcMember->np_id.handle.data,
-                                                   Libraries::Np::ORBIS_NP_ONLINEID_MAX_LENGTH))
-                        : std::string_view{});
+    auto* g_info = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMessageInfo>();
+    g_info->filtered = false;
+    g_info->castType = castType;
+    g_info->dst = g_dst;
+    g_info->srcMember = g_src_npid;
+    g_info->msg = g_msg;
+    g_info->msgLen = static_cast<u32>(msg.size());
+    p.room_message_callback_data = g_info;
     return p.room_message_callback_data;
 }
 
