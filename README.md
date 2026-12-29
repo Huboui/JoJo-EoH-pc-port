@@ -44,16 +44,17 @@ SPDX-License-Identifier: GPL-2.0-or-later
     * `200%` (4K Ultra HD)
   * Built-in support for AMD FidelityFX Super Resolution (FSR) upscaling.
 
-* **🎨 Custom Pre-Game Launcher GUI:**
-  * Dedicated interactive configuration tool built with SDL3 / ImGui.
-  * Custom Eyes of Heaven themed aesthetic with clean, responsive controls.
-  * **Display Settings:** Fullscreen, Borderless Windowed, Windowed, Aspect Ratio selector (16:9, 21:9 Ultrawide, 16:10, 4:3).
-  * **Keybinding Remapper:** Full interactive button mapping for both Gamepads (Xbox / PlayStation / generic XInput) and Keyboard & Mouse.
-  * **Discord Rich Presence (RPC):** Displays your current stage, game mode, and elapsed time directly on Discord.
-  * **Trophy Viewer:** Browse your unlocked in-game achievements and completion progress.
+* **🎨 Native Rust Pre-Game Launcher (`EoH_Launcher.exe`):**
+  * Ultra-fast lightweight native Rust GUI (`eframe`/`egui`) with zero Steam checks at startup (<0.3s launch).
+  * **Play Mode Selector:** Switch cleanly between **Offline Mode (No Steam Needed)** and **Online Mode (Steam P2P)**.
+  * **Compact Utility Bar:** Built-in version badge (`v1.1.0`), clickable GitHub repo icon, GitHub Releases **Update Checker**, and scrollable **Update Log**.
+  * **Display Settings & OptiScaler:** Fullscreen, Borderless Windowed, Windowed, Aspect Ratio selector (16:9, 21:9, 16:10, 4:3), Render Resolution (720p–4K), and isolated OptiScaler (FSR 3.1 / XeSS / DLSS).
+  * **Keybinding Remapper:** Full interactive keyboard & mouse button remapper with dynamic in-game keycap prompts.
+  * **Windows on ARM64 / Adreno Support:** Auto-detects ARM64 Prism hosts and Qualcomm Adreno GPUs (`0x5143`), applies a safe 720p + FSR 3.1 preset, and runs host wrapper code compiled for `SSE4.2`.
+  * **Discord Rich Presence (RPC)** & **Trophy Viewer** built right in.
 
 * **🎮 Dynamic In-Game Button Prompts:**
-  * Real-time HUD prompt replacement: seamlessly displays PlayStation buttons ($\times, \bigcirc, \square, \triangle$), Xbox buttons ($A, B, X, Y$), or PC Keyboard keys depending on your selected input device.
+  * Real-time HUD prompt replacement: seamlessly displays Steam Input PNG glyphs (PlayStation / Xbox / Switch / Steam Deck), SDL3 offline controller glyphs, or crisp custom PC Keyboard & Mouse keycaps matching your exact bindings (`[J]`, `[K]`, `[LMB]`, `[RMB]`, `[ENT]`, `[SPC]`).
 
 ---
 
@@ -64,7 +65,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
 Before starting, ensure your system meets these basic requirements:
 1. **Operating System:** Windows 10 or Windows 11 (64-bit).
 2. **Graphics Card:** GPU supporting **Vulkan 1.3+** (NVIDIA GeForce GTX 900 series or newer, AMD Radeon RX 400 series or newer, Intel Iris Xe / Arc, or modern AMD Ryzen / Intel Core integrated graphics).
-3. **Steam:** The **Steam client must be installed and running in the background** (logged in to any Steam account). Steam is required to power the P2P multiplayer lobbies and friend invites.
+3. **Steam (Online Mode Only):** Steam is **optional** — select **Offline Mode** in `EoH_Launcher.exe` to play Story, Free Battle, and Local modes without Steam, or open Steam and pick **Online Mode (Steam P2P)** for multiplayer lobbies and invites.
 4. **Game Data:** A legally dumped copy of *JoJo's Bizarre Adventure: Eyes of Heaven* PS4 (`CUSA04909`).
 
 ---

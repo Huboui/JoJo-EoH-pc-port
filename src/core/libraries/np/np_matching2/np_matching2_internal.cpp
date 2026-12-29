@@ -13,6 +13,7 @@
 #include "common/thread.h"
 #include "core/libraries/kernel/memory.h"
 #include "core/libraries/net/net.h"
+#include "core/libraries/network/steamworks_hle.h"
 #include "core/libraries/np/np_common.h"
 #include "core/libraries/np/np_error.h"
 #include "core/libraries/np/np_handler/np_handler.h"
@@ -576,6 +577,97 @@ void* BuildGetWorldInfoListPayload(ContextObject& ctx, CallbackPayload& p,
     return p.request_data;
 }
 
+static OrbisNpMatching2RoomDataExternal* DeepCopyRoomDataExternalToGuest(
+    const std::vector<OrbisNpMatching2RoomDataExternal>& rooms) {
+    if (rooms.empty()) {
+        return nullptr;
+    }
+    auto* g_rooms = GuestMemoryPool::Allocate<OrbisNpMatching2RoomDataExternal>(rooms.size());
+    for (size_t i = 0; i < rooms.size(); ++i) {
+        g_rooms[i] = rooms[i];
+        g_rooms[i].next = (i + 1 < rooms.size()) ? &g_rooms[i + 1] : nullptr;
+
+        if (rooms[i].ownerNpId) {
+            auto* g_owner = GuestMemoryPool::Allocate<Libraries::Np::OrbisNpId>();
+            *g_owner = *rooms[i].ownerNpId;
+            g_rooms[i].ownerNpId = g_owner;
+        }
+        if (rooms[i].roomGroup && rooms[i].roomGroups > 0) {
+            auto* g_groups = GuestMemoryPool::Allocate<OrbisNpMatching2RoomGroupInfo>(rooms[i].roomGroups);
+            std::memcpy(g_groups, rooms[i].roomGroup,
+                        sizeof(OrbisNpMatching2RoomGroupInfo) * rooms[i].roomGroups);
+            g_rooms[i].roomGroup = g_groups;
+        }
+        if (rooms[i].externalSearchIntAttr && rooms[i].externalSearchIntAttrs > 0) {
+            auto* g_ints = GuestMemoryPool::Allocate<OrbisNpMatching2IntAttr>(rooms[i].externalSearchIntAttrs);
+            std::memcpy(g_ints, rooms[i].externalSearchIntAttr,
+                        sizeof(OrbisNpMatching2IntAttr) * rooms[i].externalSearchIntAttrs);
+            g_rooms[i].externalSearchIntAttr = g_ints;
+        }
+        auto copy_bins = [](const OrbisNpMatching2BinAttr* src, u64 count) -> OrbisNpMatching2BinAttr* {
+            if (!src || count == 0) return nullptr;
+            auto* g_bins = GuestMemoryPool::Allocate<OrbisNpMatching2BinAttr>(count);
+            for (u64 k = 0; k < count; ++k) {
+                g_bins[k] = src[k];
+                if (src[k].data && src[k].dataSize > 0) {
+                    auto* g_buf = GuestMemoryPool::Allocate<u8>(src[k].dataSize);
+                    std::memcpy(g_buf, src[k].data, src[k].dataSize);
+                    g_bins[k].data = g_buf;
+                }
+            }
+            return g_bins;
+        };
+        g_rooms[i].externalSearchBinAttr =
+            copy_bins(rooms[i].externalSearchBinAttr, rooms[i].externalSearchBinAttrs);
+        g_rooms[i].externalBinAttr =
+            copy_bins(rooms[i].externalBinAttr, rooms[i].externalBinAttrs);
+    }
+    return g_rooms;
+}
+
+static OrbisNpMatching2RoomDataExternalA* DeepCopyRoomDataExternalAToGuest(
+    const std::vector<OrbisNpMatching2RoomDataExternalA>& rooms) {
+    if (rooms.empty()) {
+        return nullptr;
+    }
+    auto* g_rooms = GuestMemoryPool::Allocate<OrbisNpMatching2RoomDataExternalA>(rooms.size());
+    for (size_t i = 0; i < rooms.size(); ++i) {
+        g_rooms[i] = rooms[i];
+        g_rooms[i].next = (i + 1 < rooms.size()) ? &g_rooms[i + 1] : nullptr;
+
+        if (rooms[i].roomGroup && rooms[i].roomGroups > 0) {
+            auto* g_groups = GuestMemoryPool::Allocate<OrbisNpMatching2RoomGroupInfo>(rooms[i].roomGroups);
+            std::memcpy(g_groups, rooms[i].roomGroup,
+                        sizeof(OrbisNpMatching2RoomGroupInfo) * rooms[i].roomGroups);
+            g_rooms[i].roomGroup = g_groups;
+        }
+        if (rooms[i].externalSearchIntAttr && rooms[i].externalSearchIntAttrs > 0) {
+            auto* g_ints = GuestMemoryPool::Allocate<OrbisNpMatching2IntAttr>(rooms[i].externalSearchIntAttrs);
+            std::memcpy(g_ints, rooms[i].externalSearchIntAttr,
+                        sizeof(OrbisNpMatching2IntAttr) * rooms[i].externalSearchIntAttrs);
+            g_rooms[i].externalSearchIntAttr = g_ints;
+        }
+        auto copy_bins = [](const OrbisNpMatching2BinAttr* src, u64 count) -> OrbisNpMatching2BinAttr* {
+            if (!src || count == 0) return nullptr;
+            auto* g_bins = GuestMemoryPool::Allocate<OrbisNpMatching2BinAttr>(count);
+            for (u64 k = 0; k < count; ++k) {
+                g_bins[k] = src[k];
+                if (src[k].data && src[k].dataSize > 0) {
+                    auto* g_buf = GuestMemoryPool::Allocate<u8>(src[k].dataSize);
+                    std::memcpy(g_buf, src[k].data, src[k].dataSize);
+                    g_bins[k].data = g_buf;
+                }
+            }
+            return g_bins;
+        };
+        g_rooms[i].externalSearchBinAttr =
+            copy_bins(rooms[i].externalSearchBinAttr, rooms[i].externalSearchBinAttrs);
+        g_rooms[i].externalBinAttr =
+            copy_bins(rooms[i].externalBinAttr, rooms[i].externalBinAttrs);
+    }
+    return g_rooms;
+}
+
 void* BuildSearchRoomPayload(ContextObject& ctx, CallbackPayload& p,
                              const shadnet::SearchRoomReply& resp) {
     p.Reset();
@@ -695,16 +787,7 @@ void* BuildSearchRoomPayload(ContextObject& ctx, CallbackPayload& p,
     guest_resp->range.start = resp.range_start();
     guest_resp->range.total = resp.range_total();
     guest_resp->range.results = resp.range_result();
-    if (room_count > 0) {
-        auto* guest_rooms = GuestMemoryPool::Allocate<OrbisNpMatching2RoomDataExternal>(room_count);
-        for (int i = 0; i < room_count; ++i) {
-            guest_rooms[i] = p.room_data_external[i];
-            guest_rooms[i].next = (i + 1 < room_count) ? &guest_rooms[i + 1] : nullptr;
-        }
-        guest_resp->roomDataExt = guest_rooms;
-    } else {
-        guest_resp->roomDataExt = nullptr;
-    }
+    guest_resp->roomDataExt = DeepCopyRoomDataExternalToGuest(p.room_data_external);
 
     p.request_data = guest_resp;
     return p.request_data;
@@ -832,16 +915,7 @@ void* BuildSearchRoomPayloadA(ContextObject& ctx, CallbackPayload& p,
     guest_resp->range.start = resp.range_start();
     guest_resp->range.total = resp.range_total();
     guest_resp->range.results = resp.range_result();
-    if (room_count > 0) {
-        auto* guest_rooms = GuestMemoryPool::Allocate<OrbisNpMatching2RoomDataExternalA>(room_count);
-        for (int i = 0; i < room_count; ++i) {
-            guest_rooms[i] = p.room_data_external_a[i];
-            guest_rooms[i].next = (i + 1 < room_count) ? &guest_rooms[i + 1] : nullptr;
-        }
-        guest_resp->roomDataExt = guest_rooms;
-    } else {
-        guest_resp->roomDataExt = nullptr;
-    }
+    guest_resp->roomDataExt = DeepCopyRoomDataExternalAToGuest(p.room_data_external_a);
 
     p.request_data = guest_resp;
     return p.request_data;
@@ -962,14 +1036,11 @@ void* BuildGetRoomDataExternalListPayload(ContextObject& ctx, CallbackPayload& p
         build_bin(r.external_bin_attrs(), dst.externalBinAttr, dst.externalBinAttrs);
     }
 
-    p.room_data_external_list_response =
-        std::make_unique<OrbisNpMatching2GetRoomDataExternalListResponse>();
-    auto& out = *p.room_data_external_list_response;
-    out = OrbisNpMatching2GetRoomDataExternalListResponse{};
-    out.roomDataExternal = p.room_data_external.empty() ? nullptr : p.room_data_external.data();
-    out.roomDataExternalNum = static_cast<u64>(p.room_data_external.size());
+    auto* guest_resp = GuestMemoryPool::Allocate<OrbisNpMatching2GetRoomDataExternalListResponse>();
+    guest_resp->roomDataExternal = DeepCopyRoomDataExternalToGuest(p.room_data_external);
+    guest_resp->roomDataExternalNum = static_cast<u64>(p.room_data_external.size());
 
-    p.request_data = p.room_data_external_list_response.get();
+    p.request_data = guest_resp;
     return p.request_data;
 }
 
@@ -1472,77 +1543,51 @@ void* BuildRoomMessagePayload(CallbackPayload& p, bool a_variant, OrbisNpMatchin
                               const MemberCache* srcMember, const std::vector<u8>& msg) {
     p.Reset();
 
-    p.room_message_dst = std::make_unique<OrbisNpMatching2RoomMessageDestination>();
-    *p.room_message_dst = {};
+    auto* g_dst = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMessageDestination>();
     if (castType == ORBIS_NP_MATCHING2_CASTTYPE_UNICAST && !dstMembers.empty()) {
-        p.room_message_dst->unicastTarget = dstMembers.front();
+        g_dst->unicastTarget = dstMembers.front();
     } else if (castType == ORBIS_NP_MATCHING2_CASTTYPE_MULTICAST && !dstMembers.empty()) {
-        p.room_message_multicast_members = dstMembers;
-        p.room_message_dst->multicastTarget.memberId = p.room_message_multicast_members.data();
-        p.room_message_dst->multicastTarget.memberIdNum = p.room_message_multicast_members.size();
+        auto* g_mems = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMemberId>(dstMembers.size());
+        std::memcpy(g_mems, dstMembers.data(), sizeof(OrbisNpMatching2RoomMemberId) * dstMembers.size());
+        g_dst->multicastTarget.memberId = g_mems;
+        g_dst->multicastTarget.memberIdNum = dstMembers.size();
     }
 
-    p.room_message_data = msg;
-    void* msg_ptr = p.room_message_data.empty() ? nullptr : p.room_message_data.data();
-
-    LOG_INFO(Lib_NpMatching2,
-             "variant={} cast={} dstN={} srcMember={} srcMid={} "
-             "srcAccount={} srcPlatform={} msg={} msgLen={} preview=[{}]",
-             a_variant ? "A" : "regular", castType, dstMembers.size(), fmt::ptr(srcMember),
-             srcMember ? srcMember->member_id : 0, srcMember ? srcMember->account_id : 0,
-             srcMember ? static_cast<s32>(srcMember->platform) : 0, fmt::ptr(msg_ptr), msg.size(),
-             HexPreview(msg.data(), msg.size(), 32));
+    void* msg_ptr = nullptr;
+    if (!msg.empty()) {
+        msg_ptr = GuestMemoryPool::Allocate(msg.size());
+        std::memcpy(msg_ptr, msg.data(), msg.size());
+    }
 
     if (a_variant) {
-        p.room_message_info_a = std::make_unique<OrbisNpMatching2RoomMessageInfoA>();
-        auto& info = *p.room_message_info_a;
-        info = {};
-        info.filtered = false;
-        info.castType = castType;
+        auto* g_info = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMessageInfoA>();
+        g_info->filtered = false;
+        g_info->castType = castType;
         if (srcMember) {
-            info.srcMember.accountId = srcMember->account_id;
-            info.srcMember.platform = srcMember->platform;
-            info.srcMemberOnlineId = srcMember->np_id.handle;
+            g_info->srcMember.accountId = srcMember->account_id;
+            g_info->srcMember.platform = srcMember->platform;
+            g_info->srcMemberOnlineId = srcMember->np_id.handle;
         }
-        info.dst = p.room_message_dst.get();
-        info.msg = msg_ptr;
-        info.msgLen = p.room_message_data.size();
-        p.room_message_callback_data = p.room_message_info_a.get();
-        LOG_INFO(Lib_NpMatching2,
-                 "RoomMessageInfoA: info={} dst={} srcMember={} msg={} "
-                 "msgLen={} account={} platform={} onlineId='{}'",
-                 fmt::ptr(&info), fmt::ptr(info.dst), fmt::ptr(&info.srcMember), fmt::ptr(info.msg),
-                 info.msgLen, info.srcMember.accountId, static_cast<s32>(info.srcMember.platform),
-                 srcMember ? std::string_view(srcMember->np_id.handle.data,
-                                              strnlen(srcMember->np_id.handle.data,
-                                                      Libraries::Np::ORBIS_NP_ONLINEID_MAX_LENGTH))
-                           : std::string_view{});
+        g_info->dst = g_dst;
+        g_info->msg = msg_ptr;
+        g_info->msgLen = msg.size();
+        p.room_message_callback_data = g_info;
         return p.room_message_callback_data;
     }
 
-    p.room_message_src_npid = std::make_unique<Libraries::Np::OrbisNpId>();
-    *p.room_message_src_npid = {};
+    auto* g_src_npid = GuestMemoryPool::Allocate<Libraries::Np::OrbisNpId>();
     if (srcMember) {
-        *p.room_message_src_npid = srcMember->np_id;
+        *g_src_npid = srcMember->np_id;
     }
 
-    p.room_message_info = std::make_unique<OrbisNpMatching2RoomMessageInfo>();
-    auto& info = *p.room_message_info;
-    info = {};
-    info.filtered = false;
-    info.castType = castType;
-    info.dst = p.room_message_dst.get();
-    info.srcMember = p.room_message_src_npid.get();
-    info.msg = msg_ptr;
-    info.msgLen = static_cast<u32>(p.room_message_data.size());
-    p.room_message_callback_data = p.room_message_info.get();
-    LOG_DEBUG(Lib_NpMatching2, "Payload: info={} dst={} srcNpId={} msg={} msgLen={} onlineId='{}'",
-              fmt::ptr(&info), fmt::ptr(info.dst), fmt::ptr(info.srcMember), fmt::ptr(info.msg),
-              info.msgLen,
-              srcMember ? std::string_view(srcMember->np_id.handle.data,
-                                           strnlen(srcMember->np_id.handle.data,
-                                                   Libraries::Np::ORBIS_NP_ONLINEID_MAX_LENGTH))
-                        : std::string_view{});
+    auto* g_info = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMessageInfo>();
+    g_info->filtered = false;
+    g_info->castType = castType;
+    g_info->dst = g_dst;
+    g_info->srcMember = g_src_npid;
+    g_info->msg = msg_ptr;
+    g_info->msgLen = static_cast<u32>(msg.size());
+    p.room_message_callback_data = g_info;
     return p.room_message_callback_data;
 }
 
@@ -1939,6 +1984,192 @@ void FireEvent(const PendingEvent& ev) {
 
 } // namespace
 
+static std::recursive_mutex s_fire_serial_mutex;
+
+static void FireEventSerialized(const PendingEvent& ev) {
+    std::lock_guard fire_lock(s_fire_serial_mutex);
+    FireEvent(ev);
+}
+
+static void InstallSteamMatching2Hooks() {
+    auto findActiveCtx = []() -> std::shared_ptr<ContextObject> {
+        auto& mgr = NpHandler::GetInstance().GetMatching2ContextManager();
+        for (u32 id = 1; id <= 4; ++id) {
+            if (auto c = mgr.Get(static_cast<OrbisNpMatching2ContextId>(id))) {
+                if (c->started) return c;
+            }
+        }
+        return nullptr;
+    };
+
+    Libraries::Network::SteamworksHLE::Instance().SetMatching2Hooks(
+        // onMemberJoined
+        [findActiveCtx](uint64_t roomId, const Libraries::Network::SteamRoomMember& mem) {
+            auto ctx = findActiveCtx();
+            if (!ctx) return;
+
+            {
+                auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
+                auto& rc = cache->rooms[roomId];
+                auto& mc = rc.members[mem.member_id];
+                mc.member_id = mem.member_id;
+                mc.account_id = mem.steam_id;
+                mc.platform = Libraries::Np::OrbisNpPlatformType::PS4;
+                SetNpId(mc.np_id, mem.online_id);
+                mc.team_id = mem.team_id;
+                mc.nat_type = 1;
+                mc.flag_attr = mem.flags;
+                mc.join_date = mem.join_date;
+                mc.addr = mem.virtual_ip_nbo;
+                mc.port = Libraries::Net::sceNetHtons(3658);
+
+                auto& pi = cache->peers[mem.member_id];
+                pi.addr = mem.virtual_ip_nbo;
+                pi.port = Libraries::Net::sceNetHtons(3658);
+                pi.ping_us = Libraries::Network::SteamworksHLE::Instance().GetPeerPingUs(mem.steam_id);
+            }
+
+            // Build MemberJoined event strictly in PS4 Guest Memory
+            PendingEvent ev{};
+            ev.type = PendingEvent::ROOM_EVENT_CB;
+            ev.ctx_id = ctx->ctx_id;
+            ev.context_owner = ctx;
+            ev.fire_at = std::chrono::steady_clock::now();
+            ev.room_id = roomId;
+
+            if (ctx->a_variant) {
+                auto* g_mem = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMemberDataInternalA>();
+                g_mem->joinDateTicks.tick = mem.join_date;
+                g_mem->user.accountId = mem.steam_id;
+                g_mem->user.platform = Libraries::Np::OrbisNpPlatformType::PS4;
+                SetNpOnlineId(g_mem->onlineId, mem.online_id);
+                g_mem->memberId = mem.member_id;
+                g_mem->teamId = mem.team_id;
+                g_mem->natType = 1;
+                g_mem->flags = mem.flags;
+
+                auto* g_upd = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMemberUpdateA>();
+                g_upd->roomMemberDataInternal = g_mem;
+                ev.room_event = ORBIS_NP_MATCHING2_ROOM_EVENT_MEMBER_JOINED_A;
+                ev.room_event_data = g_upd;
+            } else {
+                auto* g_mem = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMemberDataInternal>();
+                g_mem->joinDate = mem.join_date;
+                SetNpId(g_mem->npId, mem.online_id);
+                g_mem->memberId = mem.member_id;
+                g_mem->teamId = mem.team_id;
+                g_mem->natType = 1;
+                g_mem->flagAttr = mem.flags;
+
+                auto* g_upd = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMemberUpdate>();
+                g_upd->roomMemberDataInternal = g_mem;
+                ev.room_event = ORBIS_NP_MATCHING2_ROOM_EVENT_MEMBER_JOINED;
+                ev.room_event_data = g_upd;
+            }
+            ScheduleEvent(std::move(ev));
+
+            // Immediately fire Signaling ESTABLISHED (CONNECTED) so EoH starts P2P match sync!
+            PendingEvent sigEv{};
+            sigEv.type = PendingEvent::SIGNALING_CB;
+            sigEv.ctx_id = ctx->ctx_id;
+            sigEv.context_owner = ctx;
+            sigEv.fire_at = std::chrono::steady_clock::now();
+            sigEv.room_id = roomId;
+            sigEv.member_id = mem.member_id;
+            sigEv.sig_event = ORBIS_NP_MATCHING2_SIGNALING_EVENT_ESTABLISHED;
+            sigEv.error_code = ORBIS_OK;
+            ScheduleEvent(std::move(sigEv));
+        },
+        // onMemberLeft
+        [findActiveCtx](uint64_t roomId, const Libraries::Network::SteamRoomMember& mem) {
+            auto ctx = findActiveCtx();
+            if (!ctx) return;
+
+            {
+                auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
+                if (auto it = cache->rooms.find(roomId); it != cache->rooms.end()) {
+                    it->second.members.erase(mem.member_id);
+                }
+                cache->peers.erase(mem.member_id);
+            }
+
+            PendingEvent ev{};
+            ev.type = PendingEvent::ROOM_EVENT_CB;
+            ev.ctx_id = ctx->ctx_id;
+            ev.context_owner = ctx;
+            ev.fire_at = std::chrono::steady_clock::now();
+            ev.room_id = roomId;
+            if (ctx->a_variant) {
+                auto* g_mem = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMemberDataInternalA>();
+                g_mem->memberId = mem.member_id;
+                g_mem->user.accountId = mem.steam_id;
+                g_mem->user.platform = Libraries::Np::OrbisNpPlatformType::PS4;
+                SetNpOnlineId(g_mem->onlineId, mem.online_id);
+                auto* g_upd = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMemberUpdateA>();
+                g_upd->roomMemberDataInternal = g_mem;
+                ev.room_event = ORBIS_NP_MATCHING2_ROOM_EVENT_MEMBER_LEFT_A;
+                ev.room_event_data = g_upd;
+            } else {
+                auto* g_mem = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMemberDataInternal>();
+                g_mem->memberId = mem.member_id;
+                SetNpId(g_mem->npId, mem.online_id);
+                auto* g_upd = GuestMemoryPool::Allocate<OrbisNpMatching2RoomMemberUpdate>();
+                g_upd->roomMemberDataInternal = g_mem;
+                ev.room_event = ORBIS_NP_MATCHING2_ROOM_EVENT_MEMBER_LEFT;
+                ev.room_event_data = g_upd;
+            }
+            ScheduleEvent(std::move(ev));
+
+            PendingEvent sigEv{};
+            sigEv.type = PendingEvent::SIGNALING_CB;
+            sigEv.ctx_id = ctx->ctx_id;
+            sigEv.context_owner = ctx;
+            sigEv.fire_at = std::chrono::steady_clock::now();
+            sigEv.room_id = roomId;
+            sigEv.member_id = mem.member_id;
+            sigEv.sig_event = ORBIS_NP_MATCHING2_SIGNALING_EVENT_DEAD;
+            sigEv.error_code = ORBIS_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER;
+            ScheduleEvent(std::move(sigEv));
+        },
+        // onRoomMessage
+        [findActiveCtx](uint64_t roomId, uint16_t srcMemberId, const std::string& srcOnlineId,
+                        uint64_t srcSteamId, uint16_t castType, const std::vector<uint8_t>& msg) {
+            auto ctx = findActiveCtx();
+            if (!ctx) return;
+
+            MemberCache src{};
+            src.member_id = srcMemberId;
+            src.account_id = srcSteamId;
+            src.platform = Libraries::Np::OrbisNpPlatformType::PS4;
+            SetNpId(src.np_id, srcOnlineId);
+
+            auto payload_owner = std::make_shared<CallbackPayload>();
+            void* data = BuildRoomMessagePayload(*payload_owner, ctx->a_variant,
+                                                 static_cast<OrbisNpMatching2CastType>(castType), {},
+                                                 &src, msg);
+            PendingEvent ev{};
+            ev.type = PendingEvent::ROOM_MESSAGE_CB;
+            ev.ctx_id = ctx->ctx_id;
+            ev.context_owner = ctx;
+            ev.fire_at = std::chrono::steady_clock::now();
+            ev.room_id = roomId;
+            ev.src_member_id = srcMemberId;
+            ev.msg_event = ctx->a_variant ? ORBIS_NP_MATCHING2_ROOM_MSG_EVENT_MESSAGE_A
+                                          : ORBIS_NP_MATCHING2_ROOM_MSG_EVENT_MESSAGE;
+            ev.message_data = data;
+            ev.payload_owner = std::move(payload_owner);
+            ScheduleEvent(std::move(ev));
+        },
+        // onInviteAccepted
+        [](uint64_t /*lobbyId*/, const std::string& sessionId, const std::string& inviterOnlineId,
+           uint64_t inviterSteamId) {
+            const std::string myId = Libraries::Network::SteamworksHLE::Instance().GetMyPersonaName();
+            NpHandler::GetInstance().PostSessionInvitationEvent(
+                1000, sessionId, "1", myId, inviterOnlineId,
+                static_cast<OrbisNpAccountId>(inviterSteamId));
+        });
+}
+
 PS4_SYSV_ABI void* EventDispatcherThreadMain(void*) {
     Common::SetCurrentThreadName("Matching2:Dispatch");
     auto& state = NpHandler::GetInstance().GetMatching2State();
@@ -1961,7 +2192,7 @@ PS4_SYSV_ABI void* EventDispatcherThreadMain(void*) {
         if (!ready.empty()) {
             lock.unlock();
             for (const PendingEvent& ev : ready) {
-                FireEvent(ev);
+                FireEventSerialized(ev);
             }
             lock.lock();
             continue;
@@ -1995,7 +2226,7 @@ void DrainMatching2Events() {
         }
     }
     for (const PendingEvent& ev : ready) {
-        FireEvent(ev);
+        FireEventSerialized(ev);
     }
 }
 
@@ -2004,6 +2235,7 @@ void InitEventDispatcher() {
     if (state.dispatch_running.exchange(true)) {
         return;
     }
+    InstallSteamMatching2Hooks();
     Libraries::Np::NpManager::RegisterNpCallback("np_matching2", DrainMatching2Events);
     const s32 rc = NpCommon::sceNpCreateThread(
         &state.dispatch_thread, EventDispatcherThreadMain, nullptr,
@@ -2023,6 +2255,7 @@ void TermEventDispatcher() {
     if (!state.dispatch_running.exchange(false)) {
         return;
     }
+    Libraries::Network::SteamworksHLE::Instance().SetMatching2Hooks(nullptr, nullptr, nullptr, nullptr);
     Libraries::Np::NpManager::DeregisterNpCallback("np_matching2");
     state.queue_cv.notify_all();
     if (state.dispatch_thread) {

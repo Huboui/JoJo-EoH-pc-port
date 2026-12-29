@@ -11,6 +11,7 @@
 #include "common/hash.h"
 #include "core/emulator_settings.h"
 #include "core/memory.h"
+#include "input/glyph_manager.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -57,7 +58,8 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
       slot_image_views{MAX_IMAGE_VIEWS}, slot_samplers{MAX_SAMPLERS},
       blit_helper{instance, scheduler},
       tile_manager{instance, scheduler, runtime, buffer_cache.GetStreamBuffer()},
-      readback_linear_images{EmulatorSettings.IsReadbackLinearImagesEnabled()} {
+      readback_linear_images{EmulatorSettings.IsReadbackLinearImagesEnabled() &&
+                             !instance.IsQualcommAdreno()} {
 
     u32 max_samplers = instance.GetMaxSamplerAllocationCount();
     trigger_gc_samplers = max_samplers * 3 / 4;
@@ -727,6 +729,13 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc) {
         }
     }
     UpdateImage(image_id);
+    if (image.prompt_atlas_id >= 0) {
+        const u64 cur_gen = Input::GlyphManager::Instance().GetGeneration();
+        if (image.glyph_generation != cur_gen) {
+            image.flags |= ImageFlagBits::CpuDirty;
+            RefreshImage(image);
+        }
+    }
     return image.FindView(desc.view_info);
 }
 
@@ -915,6 +924,46 @@ void TextureCache::RefreshImage(Image& image) {
     }
 
     scheduler.EndRendering();
+
+    // Dynamic in-game button prompt atlas replacement (Steam Input PNG / SDL3 / Custom KBM Keycaps)
+    if (image.info.size.width == 512 && image.info.resources.levels == 1 &&
+        image.info.resources.layers == 1 &&
+        (image.info.pixel_format == vk::Format::eBc3UnormBlock ||
+         image.info.pixel_format == vk::Format::eBc3SrgbBlock) &&
+        Input::GlyphManager::Instance().IsAtlasMatchingEnabled()) {
+        if (!image.prompt_atlas_checked ||
+            (image.prompt_atlas_id < 0 && True(image.flags & ImageFlagBits::CpuDirty))) {
+            image.prompt_atlas_id = static_cast<s8>(
+                Input::GlyphManager::Instance().MatchButtonAtlasFromPages(
+                    image.info.size.width, image.info.size.height, image.info.guest_size,
+                    image.info.guest_address));
+            image.prompt_atlas_checked = true;
+        }
+        if (image.prompt_atlas_id >= 0) {
+            std::vector<u8> replacement_bc3;
+            u32 rep_w = 0, rep_h = 0;
+            const u64 cur_gen = Input::GlyphManager::Instance().GetGeneration();
+            image.glyph_generation = cur_gen;
+            if (Input::GlyphManager::Instance().GetAtlasBC3(image.prompt_atlas_id, replacement_bc3,
+                                                            rep_w, rep_h) &&
+                replacement_bc3.size() == image.info.guest_size) {
+                const auto staging = runtime.GetStagingPool().Request(
+                    replacement_bc3.size(), MemoryType::HostUncached, 256, true);
+                std::memcpy(staging.mapped, replacement_bc3.data(), replacement_bc3.size());
+                staging.Flush();
+                for (auto& copy : image_copies) {
+                    copy.bufferOffset += staging.offset;
+                    copy.bufferRowLength = image.info.size.width;
+                    copy.bufferImageHeight = image.info.size.height;
+                }
+                runtime.UploadImage(&image, staging.buffer, image_copies);
+                runtime.GetStagingPool().FreeDeferred(staging);
+                LOG_INFO(Input, "[GlyphManager] Uploaded replacement BC3 for atlas {} (gen={}, {}x{})",
+                         static_cast<int>(image.prompt_atlas_id), cur_gen, rep_w, rep_h);
+                return;
+            }
+        }
+    }
 
     const auto [in_buffer, in_offset] =
         buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);

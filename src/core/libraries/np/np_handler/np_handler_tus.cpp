@@ -6,6 +6,7 @@
 #include <cstring>
 #include "common/logging/log.h"
 #include "common/string_util.h"
+#include "core/libraries/network/steamworks_hle.h"
 #include "core/libraries/np/np_error.h"
 #include "core/libraries/np/np_handler/np_handler.h"
 #include "shadnet.pb.h"
@@ -45,6 +46,35 @@ s32 NpHandler::TusGetMultiSlotVariable(
         }
     }
     if (!client) {
+        auto& steam = Libraries::Network::SteamworksHLE::Instance();
+        steam.LoadOnlineProfile();
+        const std::string myName = steam.GetMyPersonaName();
+        const uint64_t mySid = steam.GetMySteamId();
+        const size_t n = std::min<size_t>(slotIds.size(), static_cast<size_t>(arrayNum));
+        for (size_t i = 0; i < n; ++i) {
+            bool hasVal = false;
+            const int64_t val = steam.ProfileGetTusVariable(slotIds[i], &hasVal);
+            if (variablesOut) {
+                std::memset(&variablesOut[i], 0, sizeof(variablesOut[i]));
+                CopyNpHandle(variablesOut[i].ownerId, myName);
+                CopyNpHandle(variablesOut[i].lastChangedAuthorId, myName);
+                variablesOut[i].hasData = hasVal ? 1 : 0;
+                variablesOut[i].variable = val;
+                variablesOut[i].oldVariable = val;
+                variablesOut[i].ownerAccountId = mySid;
+                variablesOut[i].lastChangedAuthorAccountId = mySid;
+            }
+            if (variablesAOut) {
+                std::memset(&variablesAOut[i], 0, sizeof(variablesAOut[i]));
+                std::strncpy(variablesAOut[i].ownerId.data, myName.c_str(), sizeof(variablesAOut[i].ownerId.data) - 1);
+                std::strncpy(variablesAOut[i].lastChangedAuthorId.data, myName.c_str(), sizeof(variablesAOut[i].lastChangedAuthorId.data) - 1);
+                variablesAOut[i].hasData = hasVal ? 1 : 0;
+                variablesAOut[i].variable = val;
+                variablesAOut[i].oldVariable = val;
+                variablesAOut[i].ownerAccountId = mySid;
+                variablesAOut[i].lastChangedAuthorAccountId = mySid;
+            }
+        }
         if (ctx) {
             ctx->SetResult(ORBIS_OK);
         }
@@ -97,6 +127,11 @@ s32 NpHandler::TusSetMultiSlotVariable(s32 user_id, s32 service_label, const std
         }
     }
     if (!client) {
+        auto& steam = Libraries::Network::SteamworksHLE::Instance();
+        const size_t n = std::min<size_t>(slotIds.size(), values.size());
+        for (size_t i = 0; i < n; ++i) {
+            steam.ProfileSetTusVariable(slotIds[i], values[i]);
+        }
         if (ctx) {
             ctx->SetResult(ORBIS_OK);
         }
@@ -202,14 +237,46 @@ s32 NpHandler::TusGetData(s32 user_id, s32 service_label, const std::string& own
         }
     }
     if (!client) {
+        auto& steam = Libraries::Network::SteamworksHLE::Instance();
+        steam.LoadOnlineProfile();
+        auto rec = steam.ProfileGetTusData(slotId);
+        const std::string myName = steam.GetMyPersonaName();
+        const uint64_t mySid = steam.GetMySteamId();
         if (statusOut && statusCap >= sizeof(NpTus::OrbisNpTusDataStatus)) {
             std::memset(statusOut, 0, sizeof(NpTus::OrbisNpTusDataStatus));
+            CopyNpHandle(statusOut->ownerId, myName);
+            CopyNpHandle(statusOut->lastChangedAuthorId, myName);
+            if (rec) {
+                statusOut->hasData = 1;
+                statusOut->lastChangedDate.tick = rec->last_changed * 1000000ULL;
+                statusOut->dataSize = rec->data.size();
+                statusOut->data = dataOut;
+                const size_t infoCp = std::min<size_t>(rec->info.size(), sizeof(statusOut->info.data));
+                statusOut->info.size = infoCp;
+                if (infoCp > 0) std::memcpy(statusOut->info.data, rec->info.data(), infoCp);
+            }
         }
         if (statusAOut && statusCap >= sizeof(NpTus::OrbisNpTusDataStatusA)) {
             std::memset(statusAOut, 0, sizeof(NpTus::OrbisNpTusDataStatusA));
+            std::strncpy(statusAOut->ownerId.data, myName.c_str(), sizeof(statusAOut->ownerId.data) - 1);
+            statusAOut->ownerAccountId = mySid;
+            if (rec) {
+                statusAOut->hasData = 1;
+                statusAOut->lastChangedDate.tick = rec->last_changed * 1000000ULL;
+                statusAOut->dataSize = rec->data.size();
+                statusAOut->data = dataOut;
+                const size_t infoCp = std::min<size_t>(rec->info.size(), sizeof(statusAOut->info.data));
+                statusAOut->info.size = infoCp;
+                if (infoCp > 0) std::memcpy(statusAOut->info.data, rec->info.data(), infoCp);
+            }
         }
         if (statusCSOut && statusCap >= sizeof(NpTus::OrbisNpTusDataStatusForCrossSave)) {
             std::memset(statusCSOut, 0, sizeof(NpTus::OrbisNpTusDataStatusForCrossSave));
+        }
+        if (rec && dataOut && dataCap > 0 && dataOffset < rec->data.size()) {
+            const size_t avail = rec->data.size() - static_cast<size_t>(dataOffset);
+            const size_t cp = std::min<size_t>(avail, static_cast<size_t>(dataCap));
+            std::memcpy(dataOut, rec->data.data() + dataOffset, cp);
         }
         if (ctx) {
             ctx->SetResult(ORBIS_OK);
@@ -264,6 +331,10 @@ s32 NpHandler::TusDeleteMultiSlotData(s32 user_id, s32 service_label, const std:
         }
     }
     if (!client) {
+        auto& steam = Libraries::Network::SteamworksHLE::Instance();
+        for (s32 s : slotIds) {
+            steam.ProfileDeleteTusData(s);
+        }
         if (ctx) {
             ctx->SetResult(ORBIS_OK);
         }
@@ -536,6 +607,29 @@ s32 NpHandler::TusAddAndGetVariable(s32 user_id, s32 service_label, const std::s
         }
     }
     if (!client) {
+        auto& steam = Libraries::Network::SteamworksHLE::Instance();
+        const int64_t newVal = steam.ProfileAddAndGetTusVariable(slotId, inVariable);
+        const std::string myName = steam.GetMyPersonaName();
+        const uint64_t mySid = steam.GetMySteamId();
+        if (variableOut) {
+            std::memset(variableOut, 0, sizeof(*variableOut));
+            CopyNpHandle(variableOut->ownerId, myName);
+            CopyNpHandle(variableOut->lastChangedAuthorId, myName);
+            variableOut->hasData = 1;
+            variableOut->variable = newVal;
+            variableOut->oldVariable = newVal - inVariable;
+            variableOut->ownerAccountId = mySid;
+            variableOut->lastChangedAuthorAccountId = mySid;
+        }
+        if (variableAOut) {
+            std::memset(variableAOut, 0, sizeof(*variableAOut));
+            std::strncpy(variableAOut->ownerId.data, myName.c_str(), sizeof(variableAOut->ownerId.data) - 1);
+            variableAOut->hasData = 1;
+            variableAOut->variable = newVal;
+            variableAOut->oldVariable = newVal - inVariable;
+            variableAOut->ownerAccountId = mySid;
+            variableAOut->lastChangedAuthorAccountId = mySid;
+        }
         if (ctx) {
             ctx->SetResult(ORBIS_OK);
         }
@@ -747,6 +841,7 @@ s32 NpHandler::TusSetData(s32 user_id, s32 service_label, const std::string& own
         }
     }
     if (!client) {
+        Libraries::Network::SteamworksHLE::Instance().ProfileSetTusData(slotId, info, blob);
         if (ctx) {
             ctx->SetResult(ORBIS_OK);
         }

@@ -66,6 +66,9 @@ struct TransportConfig {
     size_t signaling_queue_packets = 256;    // per channel
     size_t signaling_channels = 1;
     std::function<size_t(std::span<const u8>)> classify_signaling;
+    // Optional Valve Steam Datagram Relay (SDR) hooks for virtual 10.0.0.x peers
+    std::function<bool(std::span<const u8>, const Endpoint&)> sdr_send;
+    std::function<int(std::span<u8>, Endpoint*)> sdr_recv;
     int max_backlog = 64;
     // TODO: NAT changes the addresses in the pseudo-header, so peer checksums may not
     // match. Off until tested.

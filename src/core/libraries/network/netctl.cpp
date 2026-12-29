@@ -179,34 +179,26 @@ int PS4_SYSV_ABI sceNetCtlGetInfo(int code, OrbisNetCtlInfo* info) {
         info->mtu = 1500; // default value
         break;
     case ORBIS_NET_CTL_INFO_LINK:
-        info->link = (EmulatorSettings.IsConnectedToNetwork() ||
-                      Libraries::Network::SteamworksHLE::Instance().IsActive())
+        info->link = (!Libraries::Network::SteamworksHLE::Instance().IsOfflineMode() &&
+                      (EmulatorSettings.IsConnectedToNetwork() ||
+                       Libraries::Network::SteamworksHLE::Instance().IsActive()))
                          ? ORBIS_NET_CTL_LINK_CONNECTED
                          : ORBIS_NET_CTL_LINK_DISCONNECTED;
         break;
     case ORBIS_NET_CTL_INFO_IP_ADDRESS: {
-        strcpy(info->ip_address, "10.0.0.1"); // Virtual SDR peer IP to prevent leaking real player IP
+        const std::string vip = Libraries::Network::SteamworksHLE::Instance().GetLocalVirtualIpString();
+        std::strncpy(info->ip_address, vip.c_str(), sizeof(info->ip_address) - 1);
+        info->ip_address[sizeof(info->ip_address) - 1] = '\0';
         break;
     }
     case ORBIS_NET_CTL_INFO_NETMASK: {
-        auto success = netinfo->RetrieveNetmask();
-        if (success) {
-            strncpy(info->netmask, netinfo->GetNetmask().data(), sizeof(info->netmask));
-            LOG_DEBUG(Lib_NetCtl, "netmask: {}", info->netmask);
-        } else {
-            LOG_WARNING(Lib_NetCtl, "netmask: failed to retrieve");
-        }
+        std::strncpy(info->netmask, "255.255.255.0", sizeof(info->netmask) - 1);
+        info->netmask[sizeof(info->netmask) - 1] = '\0';
         break;
     }
     case ORBIS_NET_CTL_INFO_DEFAULT_ROUTE: {
-        auto success = netinfo->RetrieveDefaultGateway();
-        if (success) {
-            strncpy(info->default_route, netinfo->GetDefaultGateway().data(),
-                    sizeof(info->default_route));
-            LOG_DEBUG(Lib_NetCtl, "default gateway: {}", info->default_route);
-        } else {
-            LOG_WARNING(Lib_NetCtl, "default gateway: failed to retrieve");
-        }
+        std::strncpy(info->default_route, "10.0.0.1", sizeof(info->default_route) - 1);
+        info->default_route[sizeof(info->default_route) - 1] = '\0';
         break;
     }
     case ORBIS_NET_CTL_INFO_HTTP_PROXY_CONFIG:
@@ -214,11 +206,13 @@ int PS4_SYSV_ABI sceNetCtlGetInfo(int code, OrbisNetCtlInfo* info) {
         LOG_DEBUG(Lib_NetCtl, "http proxy config: {}", info->http_proxy_config);
         break;
     case ORBIS_NET_CTL_INFO_PRIMARY_DNS:
-        strcpy(info->primary_dns, "1.1.1.1");
+        std::strncpy(info->primary_dns, "1.1.1.1", sizeof(info->primary_dns) - 1);
+        info->primary_dns[sizeof(info->primary_dns) - 1] = '\0';
         LOG_DEBUG(Lib_NetCtl, "http primary dns: {}", info->primary_dns);
         break;
     case ORBIS_NET_CTL_INFO_SECONDARY_DNS:
-        strcpy(info->secondary_dns, "1.1.1.1");
+        std::strncpy(info->secondary_dns, "1.1.1.1", sizeof(info->secondary_dns) - 1);
+        info->secondary_dns[sizeof(info->secondary_dns) - 1] = '\0';
         LOG_DEBUG(Lib_NetCtl, "http secondary dns: {}", info->secondary_dns);
         break;
     case ORBIS_NET_CTL_INFO_HTTP_PROXY_SERVER:
@@ -269,9 +263,15 @@ int PS4_SYSV_ABI sceNetCtlGetNatInfo(OrbisNetCtlNatInfo* nat_info) {
     }
 
     auto* netinfo = Common::Singleton<NetUtil::NetUtilInternal>::Instance();
+    if (Libraries::Network::SteamworksHLE::Instance().IsOfflineMode()) {
+        nat_info->nat_type = 0;
+        nat_info->stun_status = 0;
+        nat_info->mapped_addr = 0;
+        return ORBIS_NET_CTL_ERROR_NOT_CONNECTED;
+    }
     nat_info->nat_type = 1; // Open NAT (Type 1) for seamless Steamworks P2P / SDR routing
     nat_info->stun_status = 1;
-    nat_info->mapped_addr = inet_addr("10.0.0.1");
+    nat_info->mapped_addr = Libraries::Network::SteamworksHLE::Instance().GetLocalVirtualIp();
 
     LOG_DEBUG(Lib_NetCtl, "stun_status={} nat_type={} mapped_addr={:#x}", nat_info->stun_status,
               nat_info->nat_type, nat_info->mapped_addr);
@@ -336,6 +336,10 @@ int PS4_SYSV_ABI sceNetCtlGetState(int* state) {
     LOG_DEBUG(Lib_NetCtl, "called - reporting IPOBTAINED for local/P2P HLE");
     if (!state) {
         return ORBIS_NET_CTL_ERROR_INVALID_ADDR;
+    }
+    if (Libraries::Network::SteamworksHLE::Instance().IsOfflineMode()) {
+        *state = ORBIS_NET_CTL_STATE_DISCONNECTED;
+        return ORBIS_OK;
     }
     *state = ORBIS_NET_CTL_STATE_IPOBTAINED;
     return ORBIS_OK;

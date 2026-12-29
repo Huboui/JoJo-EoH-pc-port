@@ -60,12 +60,15 @@ else()
 endif()
 
 if (ARCHITECTURE STREQUAL "x86_64")
-    # Target x86-64-v3 CPU architecture as this is a good balance between supporting performance critical
-    # instructions like AVX2 and maintaining support for older CPUs.
-    if (MSVC)
-        add_compile_options(/arch:AVX2 /FS)
+    # Keep EoH_Game.exe as x86_64 (required so eboot.bin runs in the same address space under
+    # Microsoft Prism on Windows on ARM) while targeting SSE4.2 instead of AVX2 on the host
+    # C++ wrapper code for significantly faster Prism translation.
+    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND MSVC)
+        add_compile_options(/clang:-msse4.2 /FS)
+    elseif (MSVC)
+        add_compile_options(/FS)
     else()
-        add_compile_options(-march=x86-64-v3)
+        add_compile_options(-march=x86-64-v2)
     endif()
 endif()
 
@@ -1293,6 +1296,8 @@ set(IMGUI src/imgui/imgui_config.h
 set(INPUT src/input/controller.cpp
           src/input/controller.h
           src/input/controller_state.cpp
+          src/input/glyph_manager.cpp
+          src/input/glyph_manager.h
           src/input/input_handler.cpp
           src/input/input_handler.h
           src/input/input_mouse.cpp
@@ -1345,8 +1350,6 @@ add_executable(shadps4
     ${EMULATOR}
     ${SHADNET}
     src/main.cpp
-    src/launcher/jojo_launcher.h
-    src/launcher/jojo_launcher.cpp
     src/emulator.cpp
     src/emulator.h
     src/sdl_window.h
@@ -1374,6 +1377,18 @@ endif()
 
 target_compile_definitions(shadps4 PRIVATE IMGUI_USER_CONFIG="imgui/imgui_config.h")
 target_compile_definitions(Dear_ImGui PRIVATE IMGUI_USER_CONFIG="${PROJECT_SOURCE_DIR}/src/imgui/imgui_config.h")
+if (WIN32 AND MSVC)
+    target_compile_options(Dear_ImGui PRIVATE
+        "/clang:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=."
+        "/clang:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}/..=.")
+    foreach(_absl_tgt absl_base absl_log_internal_message absl_log_internal_check_op absl_strings absl_strings_internal absl_synchronization absl_raw_logging_internal)
+        if (TARGET ${_absl_tgt})
+            target_compile_options(${_absl_tgt} PRIVATE
+                "/clang:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=."
+                "/clang:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}/..=.")
+        endif()
+    endforeach()
+endif()
 
 if (ENABLE_DISCORD_RPC)
     target_compile_definitions(shadps4 PRIVATE ENABLE_DISCORD_RPC)
@@ -1477,7 +1492,13 @@ if (WIN32)
     if (MSVC)
         target_link_options(shadps4 PRIVATE /BASE:0x700000000000)
         target_link_options(shadps4 PRIVATE /OPT:REF /OPT:ICF /INCREMENTAL:NO)
-        target_compile_options(shadps4 PRIVATE /clang:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=. /clang:-ffile-prefix-map=D:/Games/jjba\ EoH=. /clang:-ffile-prefix-map=C:/Users/khaled=.)
+        target_compile_options(shadps4 PRIVATE
+            "/clang:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=."
+            "/clang:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}/..=.")
+        if (DEFINED ENV{USERPROFILE})
+            file(TO_CMAKE_PATH "$ENV{USERPROFILE}" _USER_HOME_CMAKE)
+            target_compile_options(shadps4 PRIVATE "/clang:-ffile-prefix-map=${_USER_HOME_CMAKE}=.")
+        endif()
     else()
         target_link_options(shadps4 PRIVATE -Wl,--image-base=0x700000000000)
     endif()

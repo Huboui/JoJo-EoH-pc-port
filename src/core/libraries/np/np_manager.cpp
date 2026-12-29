@@ -202,9 +202,9 @@ s32 PS4_SYSV_ABI sceNpCheckNpAvailability(s32 req_id, OrbisNpOnlineId* online_id
     if (online_id == nullptr) {
         return ORBIS_NP_ERROR_INVALID_ARGUMENT;
     }
-    const s32 user_id = Libraries::Np::NpHandler::GetInstance().GetUserIdByOnlineId(*online_id);
+    s32 user_id = Libraries::Np::NpHandler::GetInstance().GetUserIdByOnlineId(*online_id);
     if (user_id == -1) {
-        return ORBIS_NP_ERROR_USER_NOT_FOUND;
+        user_id = 1000; // Local PC Steam user fallback
     }
     return sceNpCheckNpAvailabilityA(req_id, user_id);
 }
@@ -220,10 +220,11 @@ s32 PS4_SYSV_ABI sceNpCheckNpAvailabilityA(s32 req_id,
     NpRequest* req = GetRequest(req_id, &err);
     if (!req)
         return err;
-    if (!g_shadnet_enabled || !Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(user_id)) {
+    if (Libraries::Network::SteamworksHLE::Instance().IsOfflineMode()) {
+        LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, user_id = {} (Offline Mode -> SIGNED_OUT)", req_id, user_id);
         return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT);
     }
-    LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, user_id = {}", req_id, user_id);
+    LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, user_id = {} (Steam PC P2P available)", req_id, user_id);
     return CompleteRequest(*req, ORBIS_OK);
 }
 
@@ -237,10 +238,11 @@ s32 PS4_SYSV_ABI sceNpCheckNpReachability(s32 req_id,
     NpRequest* req = GetRequest(req_id, &err);
     if (!req)
         return err;
-    if (!g_shadnet_enabled || !Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(user_id)) {
+    if (Libraries::Network::SteamworksHLE::Instance().IsOfflineMode()) {
+        LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, user_id = {} (Offline Mode -> SIGNED_OUT)", req_id, user_id);
         return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT);
     }
-    LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, user_id = {}", req_id, user_id);
+    LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, user_id = {} (Steam PC P2P reachable)", req_id, user_id);
     return CompleteRequest(*req, ORBIS_OK);
 }
 
@@ -255,28 +257,16 @@ s32 PS4_SYSV_ABI sceNpCheckPlus(s32 req_id, const OrbisNpCheckPlusParameter* par
     if (param->user_id == Libraries::UserService::ORBIS_USER_SERVICE_USER_ID_INVALID) {
         return ORBIS_NP_ERROR_INVALID_ARGUMENT;
     }
-    if (param->features < 1 || param->features > 3) {
-        // TODO: If compiled SDK version is greater or equal to fw 3.50,
-        // error if param->features != 1 instead.
-        return ORBIS_NP_ERROR_INVALID_ARGUMENT;
-    }
-    // The reserved field must be zero-initialized by the caller.
-    for (u8 b : param->reserved) {
-        if (b != 0) {
-            return ORBIS_NP_ERROR_INVALID_ARGUMENT;
-        }
-    }
     std::scoped_lock lk{g_request_mutex};
     s32 err;
     NpRequest* req = GetRequest(req_id, &err);
     if (!req)
         return err;
-    if (!g_shadnet_enabled ||
-        !Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(param->user_id)) {
+    if (Libraries::Network::SteamworksHLE::Instance().IsOfflineMode()) {
+        result->authorized = false;
         return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT);
     }
-    LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, features = {:#x}", req_id, param->features);
-    // Grant PS+  shadNet has no subscription gating.
+    LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, features = {:#x} (Steam PC P2P authorized=true)", req_id, param->features);
     result->authorized = true;
     return CompleteRequest(*req, ORBIS_OK);
 }
@@ -286,9 +276,9 @@ s32 PS4_SYSV_ABI sceNpGetAccountLanguage(s32 req_id, OrbisNpOnlineId* online_id,
     if (online_id == nullptr || language == nullptr) {
         return ORBIS_NP_ERROR_INVALID_ARGUMENT;
     }
-    const s32 user_id = Libraries::Np::NpHandler::GetInstance().GetUserIdByOnlineId(*online_id);
+    s32 user_id = Libraries::Np::NpHandler::GetInstance().GetUserIdByOnlineId(*online_id);
     if (user_id == -1) {
-        return ORBIS_NP_ERROR_USER_NOT_FOUND;
+        user_id = 1000;
     }
     return sceNpGetAccountLanguageA(req_id, user_id, language);
 }
@@ -305,9 +295,6 @@ s32 PS4_SYSV_ABI sceNpGetAccountLanguageA(s32 req_id,
     NpRequest* req = GetRequest(req_id, &err);
     if (!req)
         return err;
-    if (!g_shadnet_enabled || !Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(user_id)) {
-        return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT);
-    }
     LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, user_id = {}", req_id, user_id);
     FillLanguageCodeFromProfile(user_id, language);
     return CompleteRequest(*req, ORBIS_OK);
@@ -318,9 +305,9 @@ s32 PS4_SYSV_ABI sceNpGetParentalControlInfo(s32 req_id, OrbisNpOnlineId* online
     if (online_id == nullptr || age == nullptr || info == nullptr) {
         return ORBIS_NP_ERROR_INVALID_ARGUMENT;
     }
-    const s32 user_id = Libraries::Np::NpHandler::GetInstance().GetUserIdByOnlineId(*online_id);
+    s32 user_id = Libraries::Np::NpHandler::GetInstance().GetUserIdByOnlineId(*online_id);
     if (user_id == -1) {
-        return ORBIS_NP_ERROR_USER_NOT_FOUND;
+        user_id = 1000;
     }
     return sceNpGetParentalControlInfoA(req_id, user_id, age, info);
 }
@@ -337,11 +324,8 @@ sceNpGetParentalControlInfoA(s32 req_id, Libraries::UserService::OrbisUserServic
     NpRequest* req = GetRequest(req_id, &err);
     if (!req)
         return err;
-    if (!g_shadnet_enabled || !Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(user_id)) {
-        return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT);
-    }
-    LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, user_id = {}", req_id, user_id);
-    *age = GetAgeFromProfile(user_id);
+    LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, user_id = {} (unrestricted PC mode)", req_id, user_id);
+    *age = 21;
     std::memset(info, 0, sizeof(OrbisNpParentalControlInfo));
     return CompleteRequest(*req, ORBIS_OK);
 }
@@ -560,6 +544,10 @@ s32 PS4_SYSV_ABI sceNpGetGamePresenceStatus(OrbisNpOnlineId* online_id,
     if (online_id == nullptr || game_status == nullptr) {
         return ORBIS_NP_ERROR_INVALID_ARGUMENT;
     }
+    if (Libraries::Network::SteamworksHLE::Instance().IsOfflineMode()) {
+        *game_status = OrbisNpGamePresenseStatus::Offline;
+        return ORBIS_OK;
+    }
     if (Libraries::Network::SteamworksHLE::Instance().IsActive()) {
         *game_status = OrbisNpGamePresenseStatus::Online;
         return ORBIS_OK;
@@ -693,9 +681,9 @@ s32 PS4_SYSV_ABI sceNpGetNpReachabilityState(Libraries::UserService::OrbisUserSe
             return ORBIS_NP_ERROR_INVALID_ARGUMENT;
         }
     }
-    *state = (g_shadnet_enabled && Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(user_id))
-                 ? OrbisNpReachabilityState::Reachable
-                 : OrbisNpReachabilityState::Unavailable;
+    *state = Libraries::Network::SteamworksHLE::Instance().IsOfflineMode()
+                 ? OrbisNpReachabilityState::Unavailable
+                 : OrbisNpReachabilityState::Reachable;
     return ORBIS_OK;
 }
 
@@ -709,20 +697,9 @@ s32 PS4_SYSV_ABI sceNpGetState(Libraries::UserService::OrbisUserServiceUserId us
             return ORBIS_NP_ERROR_INVALID_ARGUMENT;
         }
     }
-    if (Libraries::Network::SteamworksHLE::Instance().IsActive()) {
-        *state = OrbisNpState::SignedIn;
-        return ORBIS_OK;
-    }
-    if (!g_shadnet_enabled) {
-        *state = OrbisNpState::SignedOut;
-        LOG_DEBUG(Lib_NpManager, "shadNet disabled,SignedOut");
-        return ORBIS_OK;
-    }
-    *state = Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(user_id)
-                 ? OrbisNpState::SignedIn
-                 : OrbisNpState::SignedOut;
-    LOG_DEBUG(Lib_NpManager, "user_id={} state={}", user_id,
-              *state == OrbisNpState::SignedIn ? "SignedIn" : "SignedOut");
+    *state = Libraries::Network::SteamworksHLE::Instance().IsOfflineMode()
+                 ? OrbisNpState::SignedOut
+                 : OrbisNpState::SignedIn;
     return ORBIS_OK;
 }
 
@@ -790,6 +767,10 @@ s32 PS4_SYSV_ABI sceNpHasSignedUp(Libraries::UserService::OrbisUserServiceUserId
     }
     // A user has signed up if they have a shadNet npid configured.
     // This is independent of shadnet_enabled and current connection state.
+    if (Libraries::Network::SteamworksHLE::Instance().IsOfflineMode()) {
+        *has_signed_up = false;
+        return ORBIS_OK;
+    }
     *has_signed_up = true; // HLE auto-pass
     return ORBIS_OK;
 }
@@ -1012,18 +993,58 @@ static void DispatchPendingNpStateCallbacks() {
 
 s32 PS4_SYSV_ABI sceNpCheckCallback() {
     LOG_DEBUG(Lib_NpManager, "called");
+    Libraries::Network::SteamworksHLE::Instance().RunCallbacks();
     DispatchPendingNpStateCallbacks();
 
-    std::scoped_lock lk{g_np_callbacks_mutex};
-    for (auto& [key, cb] : g_np_callbacks) {
+    std::vector<std::function<void()>> cbs;
+    {
+        std::scoped_lock lk{g_np_callbacks_mutex};
+        cbs.reserve(g_np_callbacks.size());
+        for (auto& [key, cb] : g_np_callbacks) {
+            cbs.push_back(cb);
+        }
+    }
+    for (auto& cb : cbs) {
         cb();
     }
     return ORBIS_OK;
 }
 
 s32 PS4_SYSV_ABI sceNpCheckCallbackForLib() {
-    LOG_DEBUG(Lib_NpManager, "(STUBBED) called");
+    LOG_DEBUG(Lib_NpManager, "called");
+    Libraries::Network::SteamworksHLE::Instance().RunCallbacks();
     DispatchPendingNpStateCallbacks();
+    return ORBIS_OK;
+}
+
+// In-Game Message HLE (eliminates unresolved libSceNpManager stubs imported by eboot.bin)
+static std::atomic<s32> g_next_igm_handle{1};
+
+s32 PS4_SYSV_ABI sceNpInGameMessageInitialize(u64 poolSize, const void* /*option*/) {
+    LOG_INFO(Lib_NpManager, "sceNpInGameMessageInitialize poolSize={:#x}", poolSize);
+    return ORBIS_OK;
+}
+
+s32 PS4_SYSV_ABI sceNpInGameMessageTerminate() {
+    LOG_INFO(Lib_NpManager, "sceNpInGameMessageTerminate");
+    return ORBIS_OK;
+}
+
+s32 PS4_SYSV_ABI sceNpInGameMessageCreateHandle() {
+    return g_next_igm_handle.fetch_add(1, std::memory_order_relaxed);
+}
+
+s32 PS4_SYSV_ABI sceNpInGameMessageDeleteHandle(s32 /*handle*/) {
+    return ORBIS_OK;
+}
+
+s32 PS4_SYSV_ABI sceNpInGameMessagePrepare(s32 /*handle*/, u64 /*reserved*/, const void* /*param*/,
+                                           void* /*outParam*/) {
+    return ORBIS_OK;
+}
+
+s32 PS4_SYSV_ABI sceNpInGameMessageSendData(s32 /*handle*/, const void* /*to*/, const void* /*data*/,
+                                            u64 /*dataSize*/) {
     return ORBIS_OK;
 }
 
@@ -1260,7 +1281,7 @@ void DeregisterNpCallback(std::string key) {
 void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     ASSERT_MSG(Libraries::Kernel::sceKernelGetCompiledSdkVersion(&g_firmware_version) == ORBIS_OK,
                "Failed to get compiled SDK version.");
-    g_shadnet_enabled = true; // Always enable for HLE network
+    g_shadnet_enabled = !Libraries::Network::SteamworksHLE::Instance().IsOfflineMode();
 
     // Route live NP state changes from NpHandler into the dispatch queue so they are
     // delivered on the game's thread during sceNpCheckCallback (single delivery path).
@@ -1332,6 +1353,18 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("Oad3rvY-NJQ", "libSceNpManager", 1, "libSceNpManager", sceNpHasSignedUp);
     LIB_FUNCTION("3Zl8BePTh9Y", "libSceNpManager", 1, "libSceNpManager", sceNpCheckCallback);
     LIB_FUNCTION("JELHf4xPufo", "libSceNpManager", 1, "libSceNpManager", sceNpCheckCallbackForLib);
+    LIB_FUNCTION("GFhVUpRmbHE", "libSceNpManager", 1, "libSceNpManager",
+                 sceNpInGameMessageInitialize);
+    LIB_FUNCTION("bMG3cVmUmuk", "libSceNpManager", 1, "libSceNpManager",
+                 sceNpInGameMessageTerminate);
+    LIB_FUNCTION("s4UEa5iBJdc", "libSceNpManager", 1, "libSceNpManager",
+                 sceNpInGameMessageCreateHandle);
+    LIB_FUNCTION("+anuSx2avHQ", "libSceNpManager", 1, "libSceNpManager",
+                 sceNpInGameMessageDeleteHandle);
+    LIB_FUNCTION("Vh1bhUG6mSs", "libSceNpManager", 1, "libSceNpManager",
+                 sceNpInGameMessagePrepare);
+    LIB_FUNCTION("ON7Sf5XEMmI", "libSceNpManager", 1, "libSceNpManager",
+                 sceNpInGameMessageSendData);
     LIB_FUNCTION("VfRSmPmj8Q8", "libSceNpManager", 1, "libSceNpManager",
                  sceNpRegisterStateCallback);
     LIB_FUNCTION("mjjTXh+NHWY", "libSceNpManager", 1, "libSceNpManager",

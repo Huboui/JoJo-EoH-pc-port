@@ -175,6 +175,9 @@ public:
     u64 gpu_hash{};
     u64 head_hash{};
     u64 tail_hash{};
+    s8 prompt_atlas_id = -1;
+    bool prompt_atlas_checked = false;
+    u64 glyph_generation = 0;
 
     struct {
         u32 texture : 1;

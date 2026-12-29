@@ -18,6 +18,7 @@
 #include "core/libraries/net/net_log.h"
 #include "core/libraries/net/net_p2p.h"
 #include "core/libraries/net/net_translate.h"
+#include "core/libraries/network/steamworks_hle.h"
 #include "core/net/guest_net.h"
 #include "core/net/p2p_codec.h"
 
@@ -89,6 +90,35 @@ u16 StartLocked(P2PState& state, u16 udp_port, bool allow_fallback) {
     P2P::TransportConfig config;
     config.signaling_channels = ChannelCount;
     config.classify_signaling = ClassifySignaling;
+    config.sdr_send = [](std::span<const u8> packet, const P2P::Endpoint& to) -> bool {
+        auto& steam = Libraries::Network::SteamworksHLE::Instance();
+        if (!steam.IsActive() || to.Family() != AF_INET) {
+            return false;
+        }
+        const auto* sin = reinterpret_cast<const sockaddr_in*>(to.Sockaddr());
+        const uint32_t dest_ip_nbo = sin->sin_addr.s_addr;
+        if (!steam.IsVirtualPeerIp(dest_ip_nbo)) {
+            return false;
+        }
+        return steam.SendTo(packet.data(), packet.size(), dest_ip_nbo, ntohs(sin->sin_port)) >= 0;
+    };
+    config.sdr_recv = [](std::span<u8> out, P2P::Endpoint* from) -> int {
+        auto& steam = Libraries::Network::SteamworksHLE::Instance();
+        if (!steam.IsActive()) {
+            return 0;
+        }
+        uint32_t src_ip_nbo = 0;
+        uint16_t src_port_host = 0;
+        const int n = steam.RecvFrom(out.data(), out.size(), &src_ip_nbo, &src_port_host);
+        if (n > 0 && from) {
+            sockaddr_in sin{};
+            sin.sin_family = AF_INET;
+            sin.sin_addr.s_addr = src_ip_nbo;
+            sin.sin_port = htons(src_port_host != 0 ? src_port_host : 3658);
+            *from = P2P::Endpoint::FromSockaddr(reinterpret_cast<const sockaddr*>(&sin), sizeof(sin));
+        }
+        return n;
+    };
     const auto try_port = [&](u16 port, Error* error) {
         auto codec = std::make_unique<P2P::FramingCodec>(state.keyring, LogBroadcast);
         return P2P::Transport::Create(AF_INET, P2P::Endpoint::IPv4("0.0.0.0", port),

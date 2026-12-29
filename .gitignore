@@ -421,3 +421,17 @@ cmake-build-*
 
 # Nix Result symlink
 result
+
+# Standalone PC Release binaries & local runtime configs (upload ZIP to GitHub Releases)
+/EoH_Game.exe
+/EoH_Launcher.exe
+/JoJo EoH.exe
+/shadps4.exe
+/pkg_extractor.exe
+/steam_api64.dll
+/JoJo_EoH_PC_Release_Portable.zip
+/imgui.ini
+/launcher_config.toml
+/launcher_config.json
+/launcher_rs/target/
+/game_data/

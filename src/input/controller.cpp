@@ -16,7 +16,7 @@
 #include "core/libraries/system/userservice.h"
 #include "core/user_settings.h"
 #include "input/controller.h"
-#include "launcher/jojo_launcher.h"
+#include "input/glyph_manager.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -152,7 +152,7 @@ void GameController::UpdateAcceleration(const float acceleration[3]) {
 
 void GameController::PollDirectHardware() {
     std::lock_guard lock{m_state_mutex};
-    if (JoJoLauncher::IsPreferKeyboardMouse()) {
+    if (Input::GlyphManager::Instance().GetActiveDevice() == Input::ActivePromptDevice::KeyboardMouse) {
         return;
     }
 
@@ -473,7 +473,11 @@ void GameControllers::TryOpenSDLControllers() {
 
     int controller_count = 0;
     SDL_JoystickID* new_joysticks = SDL_GetGamepads(&controller_count);
-    LOG_INFO(Input, "{} controllers are currently connected", controller_count);
+    static int s_last_logged_count = -1;
+    if (controller_count != s_last_logged_count) {
+        LOG_INFO(Input, "{} controllers are currently connected", controller_count);
+        s_last_logged_count = controller_count;
+    }
 
     std::unordered_set<SDL_JoystickID> assigned_ids;
     std::array<bool, 4> slot_taken{false, false, false, false};
@@ -535,6 +539,9 @@ void GameControllers::TryOpenSDLControllers() {
                         UserManagement.LoginUser(u, i + 1);
                     }
                     c->ConnectController(pad);
+                    if (i == 0) {
+                        Input::GlyphManager::Instance().NotifyGamepadConnected(pad);
+                    }
                     assigned_ids.insert(id);
 
                     if (EmulatorSettings.IsMotionControlsEnabled()) {

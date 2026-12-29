@@ -20,15 +20,17 @@
 #include "common/logging/log.h"
 #include "common/memory_patcher.h"
 #include "common/path_util.h"
+#include "common/platform_detect.h"
 #include "core/debugger.h"
 #include "core/emulator_settings.h"
 #include "core/emulator_state.h"
 #include "core/file_sys/fs.h"
 #include "core/ipc/ipc.h"
+#include "core/libraries/network/steamworks_hle.h"
 #include "core/user_settings.h"
 #include "emulator.h"
 #include "imgui/big_picture/big_picture.h"
-#include "launcher/jojo_launcher.h"
+#include "input/glyph_manager.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -36,25 +38,102 @@
 #include <sys/sysctl.h>
 #endif
 
+static void ApplyLauncherConfigToEmulator(const Input::LauncherConfigData& cfg,
+                                          bool has_launcher_config) {
+    const bool is_arm64_host = Common::IsRunningOnArm64Host();
+    const bool arm_first_launch_preset = is_arm64_host && !has_launcher_config;
+
+    if (cfg.display_mode == "Windowed") {
+        EmulatorSettings.SetFullScreen(false);
+        EmulatorSettings.SetFullScreenMode("Windowed");
+    } else if (cfg.display_mode == "Borderless Windowed") {
+        EmulatorSettings.SetFullScreen(true);
+        EmulatorSettings.SetFullScreenMode("Borderless");
+    } else if (cfg.display_mode == "Exclusive Fullscreen") {
+        EmulatorSettings.SetFullScreen(true);
+        EmulatorSettings.SetFullScreenMode("Fullscreen");
+    }
+
+    if (cfg.aspect_ratio.find("21:9") != std::string::npos) {
+        EmulatorSettings.SetAspectRatio("21:9");
+    } else if (cfg.aspect_ratio.find("16:10") != std::string::npos) {
+        EmulatorSettings.SetAspectRatio("16:10");
+    } else if (cfg.aspect_ratio.find("4:3") != std::string::npos) {
+        EmulatorSettings.SetAspectRatio("4:3");
+    } else {
+        EmulatorSettings.SetAspectRatio("16:9");
+    }
+
+    if (arm_first_launch_preset) {
+        EmulatorSettings.SetInternalScreenWidth(1280);
+        EmulatorSettings.SetInternalScreenHeight(720);
+        EmulatorSettings.SetWindowWidth(1280);
+        EmulatorSettings.SetWindowHeight(720);
+        EmulatorSettings.SetFsrEnabled(true);
+        EmulatorSettings.SetRcasEnabled(true);
+        LOG_INFO(Config,
+                 "[ARM/Prism] First launch on ARM64 host: applying Safe Preset (720p + FSR + RCAS)");
+    } else {
+        if (cfg.render_resolution.find("720p") != std::string::npos) {
+            EmulatorSettings.SetInternalScreenWidth(1280);
+            EmulatorSettings.SetInternalScreenHeight(720);
+            EmulatorSettings.SetWindowWidth(1280);
+            EmulatorSettings.SetWindowHeight(720);
+        } else if (cfg.render_resolution.find("900p") != std::string::npos) {
+            EmulatorSettings.SetInternalScreenWidth(1600);
+            EmulatorSettings.SetInternalScreenHeight(900);
+            EmulatorSettings.SetWindowWidth(1600);
+            EmulatorSettings.SetWindowHeight(900);
+        } else if (cfg.render_resolution.find("1440p") != std::string::npos) {
+            EmulatorSettings.SetInternalScreenWidth(2560);
+            EmulatorSettings.SetInternalScreenHeight(1440);
+            EmulatorSettings.SetWindowWidth(2560);
+            EmulatorSettings.SetWindowHeight(1440);
+        } else if (cfg.render_resolution.find("4K") != std::string::npos ||
+                   cfg.render_resolution.find("2160p") != std::string::npos) {
+            EmulatorSettings.SetInternalScreenWidth(3840);
+            EmulatorSettings.SetInternalScreenHeight(2160);
+            EmulatorSettings.SetWindowWidth(3840);
+            EmulatorSettings.SetWindowHeight(2160);
+        } else {
+            EmulatorSettings.SetInternalScreenWidth(1920);
+            EmulatorSettings.SetInternalScreenHeight(1080);
+            EmulatorSettings.SetWindowWidth(1920);
+            EmulatorSettings.SetWindowHeight(1080);
+        }
+
+        const bool force_builtin_fsr_fallback =
+            is_arm64_host && (cfg.optiscaler_backend.find("DLSS") != std::string::npos ||
+                              cfg.optiscaler_backend.find("XeSS") != std::string::npos);
+        if (force_builtin_fsr_fallback) {
+            LOG_WARNING(Config,
+                        "[ARM/Prism] OptiScaler backend '{}' is unsupported on ARM/Adreno; "
+                        "enabling built-in Vulkan FSR fallback.",
+                        cfg.optiscaler_backend);
+        }
+        EmulatorSettings.SetFsrEnabled(cfg.fsr_enabled || force_builtin_fsr_fallback);
+        EmulatorSettings.SetRcasEnabled(cfg.rcas_enabled || force_builtin_fsr_fallback);
+    }
+
+    if (is_arm64_host) {
+        // Keep readbacks off under Prism/Adreno so TBDR + UBWC stay fast.
+        EmulatorSettings.SetReadbackLinearImagesEnabled(false);
+        EmulatorSettings.SetReadbacksMode(GpuReadbacksMode::Disabled);
+    }
+
+    EmulatorSettings.SetPipelineCacheEnabled(cfg.disk_pipeline_cache);
+    EmulatorSettings.SetDiscordRPCEnabled(cfg.enable_discord_rpc);
+
+#ifdef _WIN32
+    if (cfg.high_cpu_priority) {
+        SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+    }
+#endif
+}
+
 int main(int argc, char* argv[]) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
-
-    // Auto-generate steam_appid.txt if missing
-    if (!std::filesystem::exists("steam_appid.txt")) {
-        std::ofstream f("steam_appid.txt");
-        if (f.is_open()) {
-            f << "480\n";
-        }
-    }
-
-    // Mandatory Steam Check at Startup: Steam must be running
-    if (!SteamAPI_IsSteamRunning() || !SteamAPI_Init()) {
-        MessageBoxA(nullptr,
-            "Steam must be running in the background to launch JoJo's Bizarre Adventure: Eyes of Heaven and use Online Multiplayer. Please open Steam and try again.",
-            "JoJo EoH - Steam Required", MB_ICONERROR | MB_OK);
-        return 1;
-    }
 
     _putenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1");
     _putenv("SDL_GAMECONTROLLER_IGNORE_DEVICES=");
@@ -94,6 +173,8 @@ int main(int argc, char* argv[]) {
     bool configGlobal = false;
     bool bigPicture = false;
     bool noLauncher = false;
+    bool offlineMode = false;
+    bool onlineMode = false;
     bool sameProcess = false;
     bool append_log{};
 
@@ -114,6 +195,9 @@ int main(int argc, char* argv[]) {
     app.add_flag("-b,--big-picture", bigPicture, "Start in Big Picture Mode");
     app.add_flag("--no-launcher", noLauncher, "Skip pre-game launcher");
     app.add_flag("--direct-launch", noLauncher, "Skip pre-game launcher");
+    app.add_flag("--boot-direct", noLauncher, "Boot game directly (used by EoH_Launcher.exe)");
+    app.add_flag("--offline", offlineMode, "Launch in Offline Mode (skip Steamworks & P2P hooks)");
+    app.add_flag("--online", onlineMode, "Launch in Online Mode (Steamworks P2P multiplayer)");
     app.add_flag("--same-process", sameProcess,
                  "Launch the game in the same process when using Big Picture Mode");
 
@@ -141,17 +225,38 @@ int main(int argc, char* argv[]) {
     // ---- Capture args after `--` verbatim ----
     app.allow_extras();
 
+    // ---- Extract +connect_lobby / --connect_lobby before CLI11 parsing ----
+    uint64_t connectLobbyId = 0;
+    std::vector<char*> filteredArgv;
+    filteredArgv.reserve(static_cast<size_t>(argc));
+    for (int i = 0; i < argc; i++) {
+        const std::string arg = argv[i] ? std::string(argv[i]) : std::string();
+        if ((arg == "+connect_lobby" || arg == "--connect_lobby") && i + 1 < argc && argv[i + 1]) {
+            connectLobbyId = std::strtoull(argv[i + 1], nullptr, 10);
+            ++i;
+            continue;
+        }
+        if (arg.rfind("+connect_lobby=", 0) == 0 || arg.rfind("--connect_lobby=", 0) == 0) {
+            const size_t eq = arg.find('=');
+            connectLobbyId = std::strtoull(arg.c_str() + eq + 1, nullptr, 10);
+            continue;
+        }
+        filteredArgv.push_back(argv[i]);
+    }
+    const int filteredArgc = static_cast<int>(filteredArgv.size());
+    char** filteredArgvPtr = filteredArgv.data();
+
     // ---- No-args behavior: boot directly into game ----
     // Skip emulator UI/game list completely
 
     try {
         bool double_dash_found = false;
-        int double_dash_index;
-        for (int i = 0; i < argc; i++) {
+        int double_dash_index = 0;
+        for (int i = 0; i < filteredArgc; i++) {
             if (double_dash_found) {
-                gameArgs.emplace_back(argv[i]);
+                gameArgs.emplace_back(filteredArgvPtr[i]);
             }
-            if (!double_dash_found && std::string(argv[i]) == "--") {
+            if (!double_dash_found && std::string(filteredArgvPtr[i]) == "--") {
                 double_dash_found = true;
                 double_dash_index = i;
             }
@@ -159,9 +264,9 @@ int main(int argc, char* argv[]) {
 
         // If the -- arg is present, only parse args before it
         if (double_dash_found) {
-            app.parse(double_dash_index, argv);
+            app.parse(double_dash_index, filteredArgvPtr);
         } else {
-            app.parse(argc, argv);
+            app.parse(filteredArgc, filteredArgvPtr);
         }
     } catch (const CLI::ParseError& e) {
         return app.exit(e);
@@ -175,6 +280,62 @@ int main(int argc, char* argv[]) {
 
     LOG_INFO(Debug, "Run: {}", fmt::join(std::span(argv, argc), " "));
 
+    // Load launcher_config.toml (fallback: launcher_config.json) and sync input bindings
+    const std::filesystem::path exeDir = std::filesystem::path(argv[0]).parent_path();
+    const std::filesystem::path effectiveExeDir =
+        exeDir.empty() ? std::filesystem::current_path() : exeDir;
+    const bool hasLauncherConfig =
+        std::filesystem::exists(effectiveExeDir / "launcher_config.toml") ||
+        std::filesystem::exists(std::filesystem::current_path() / "launcher_config.toml") ||
+        std::filesystem::exists(effectiveExeDir / "launcher_config.json") ||
+        std::filesystem::exists(std::filesystem::current_path() / "launcher_config.json");
+    if (Common::IsRunningOnArm64Host()) {
+        LOG_INFO(Debug, "[ARM/Prism] Windows on ARM64 host detected via IsWow64Process2");
+    }
+    Input::GlyphManager::Instance().LoadLauncherConfig(effectiveExeDir, true);
+    const auto& launcherCfg = Input::GlyphManager::Instance().GetConfig();
+
+    // Determine effective Play Mode: CLI flags override launcher_config.toml
+    const bool useOnlineMode = (connectLobbyId != 0) ||
+                               (onlineMode && !offlineMode) ||
+                               (!offlineMode && !onlineMode &&
+                                launcherCfg.play_mode == Input::PlayMode::Online);
+
+    if (useOnlineMode) {
+        Libraries::Network::SteamworksHLE::Instance().SetOfflineMode(false);
+#ifdef _WIN32
+        if (!std::filesystem::exists("steam_appid.txt")) {
+            std::ofstream f("steam_appid.txt");
+            if (f.is_open()) {
+                f << "480\n";
+            }
+        }
+        if (!SteamAPI_IsSteamRunning() || !Libraries::Network::SteamworksHLE::Instance().Initialize()) {
+            MessageBoxA(nullptr,
+                "Steam must be running in the background to launch in Online Mode. Please open Steam or switch to Offline Mode.",
+                "JoJo EoH - Steam Required", MB_ICONERROR | MB_OK);
+            return 1;
+        }
+#else
+        if (!SteamAPI_IsSteamRunning() || !Libraries::Network::SteamworksHLE::Instance().Initialize()) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "JoJo EoH - Steam Required",
+                "Steam must be running in the background to launch in Online Mode. Please open Steam or switch to Offline Mode.",
+                nullptr);
+            return 1;
+        }
+#endif
+        Input::GlyphManager::Instance().InitializeSteamInput();
+        if (connectLobbyId != 0) {
+            LOG_INFO(Lib_NpMatching2, "Detected Steam launch +connect_lobby {}", connectLobbyId);
+            Libraries::Network::SteamworksHLE::Instance().SetLaunchConnectLobby(connectLobbyId);
+            Libraries::Network::SteamworksHLE::Instance().JoinLobby(connectLobbyId);
+            noLauncher = true;
+        }
+    } else {
+        LOG_INFO(Debug, "[OFFLINE] Launching in Offline Mode (SteamAPI_Init skipped; network/lobby hooks disabled)");
+        Libraries::Network::SteamworksHLE::Instance().SetOfflineMode(true);
+    }
+
     IPC::Instance().Init();
 
     // Initialize key manager
@@ -183,15 +344,9 @@ int main(int argc, char* argv[]) {
     // Load configurations
     EmulatorSettings.Load();
     UserSettings.Load();
-    // Ensure emulated network link is online when Steamworks is active
-    EmulatorSettings.SetConnectedToNetwork(true);
-
-    if (!noLauncher && !waitPid && !addGameFolder && !setAddonFolder) {
-        auto launch_res = JoJoLauncher::Run(argc, argv);
-        if (!launch_res.should_launch_game || launch_res.exit_requested) {
-            return 0;
-        }
-    }
+    ApplyLauncherConfigToEmulator(launcherCfg, hasLauncherConfig);
+    // Sync emulated network link strictly with Play Mode
+    EmulatorSettings.SetConnectedToNetwork(useOnlineMode);
 
     if (bigPicture) {
         LOG_INFO(Debug, "Big picture mode bypassed: directly booting game.");

@@ -13,6 +13,7 @@
 #include "core/libraries/net/net_p2p.h"
 #include "core/libraries/net/net_util.h"
 #include "core/libraries/network/netctl.h"
+#include "core/libraries/network/steamworks_hle.h"
 #include "core/libraries/np/np_error.h"
 #include "core/libraries/np/np_handler/np_handler.h"
 #include "core/libraries/np/np_matching2/np_matching2_internal.h"
@@ -142,24 +143,22 @@ u32 GetRoomPingUs(const ContextObject& ctx, OrbisNpMatching2RoomId roomId) {
     auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
     const auto room_it = cache->rooms.find(roomId);
     if (room_it == cache->rooms.end()) {
-        return 0;
+        return 25000;
     }
 
+    auto& steam = Libraries::Network::SteamworksHLE::Instance();
     u64 total_ping = 0;
     u32 ping_count = 0;
     for (const auto& [member_id, member] : room_it->second.members) {
         if (member_id == ctx.my_member_id) {
             continue;
         }
-        const auto peer_it = cache->peers.find(member_id);
-        if (peer_it == cache->peers.end() || peer_it->second.ping_us == 0) {
-            continue;
-        }
-        total_ping += peer_it->second.ping_us;
+        const u32 rtt_us = steam.GetPeerPingUs(member.account_id);
+        total_ping += rtt_us;
         ++ping_count;
     }
 
-    return ping_count == 0 ? 0 : static_cast<u32>(total_ping / ping_count);
+    return ping_count == 0 ? 15000 : static_cast<u32>(total_ping / ping_count);
 }
 
 void* BuildSignalingGetPingInfoPayload(ContextObject& ctx, CallbackPayload& p,
@@ -186,14 +185,10 @@ void* BuildSignalingGetPingInfoPayload(ContextObject& ctx, CallbackPayload& p,
     return p.request_data;
 }
 
-// Our own address combined with the external IP from the STUN echo plus our P2P port
+// Virtual SDR address (10.0.0.1 for Host, 10.0.0.2..4 for Clients) — zero real IP exposure
 static void FillMappedAddr(OrbisNpMatching2SignalingConnectionInfoAddr& out) {
-    u32 addr = Common::Singleton<NetUtil::NetUtilInternal>::Instance()->GetExternalIp();
-    if (addr == 0) {
-        addr = Net::GetP2PAdvertisedAddr();
-    }
-    out.addr = addr;
-    out.port = Net::sceNetHtons(Net::GetP2PAdvertisedPort());
+    out.addr = Libraries::Network::SteamworksHLE::Instance().GetLocalVirtualIp();
+    out.port = Net::sceNetHtons(3658);
 }
 
 s32 FillMatching2ConnectionInfo(const ContextObject& ctx, OrbisNpMatching2RoomId roomId,
@@ -227,7 +222,9 @@ s32 FillMatching2ConnectionInfo(const ContextObject& ctx, OrbisNpMatching2RoomId
         *out = {};
         switch (infoType) {
         case ORBIS_NP_MATCHING2_SIGNALING_CONN_INFO_RTT:
-            out->rtt = peer ? peer->ping_us : 0;
+            out->rtt = member
+                           ? Libraries::Network::SteamworksHLE::Instance().GetPeerPingUs(member->account_id)
+                           : (peer ? peer->ping_us : 25000);
             break;
         case ORBIS_NP_MATCHING2_SIGNALING_CONN_INFO_BANDWIDTH:
             out->bandwidth = 0;
@@ -262,7 +259,9 @@ s32 FillMatching2ConnectionInfo(const ContextObject& ctx, OrbisNpMatching2RoomId
         *out = {};
         switch (infoType) {
         case ORBIS_NP_MATCHING2_SIGNALING_CONN_INFO_RTT:
-            out->rtt = peer ? peer->ping_us : 0;
+            out->rtt = member
+                           ? Libraries::Network::SteamworksHLE::Instance().GetPeerPingUs(member->account_id)
+                           : (peer ? peer->ping_us : 25000);
             break;
         case ORBIS_NP_MATCHING2_SIGNALING_CONN_INFO_BANDWIDTH:
             out->bandwidth = 0;
@@ -307,31 +306,14 @@ s32 FillMatching2LocalNetInfo(void* info) {
         return ORBIS_NP_MATCHING2_ERROR_INVALID_ARGUMENT;
     }
 
-    auto* netinfo = Common::Singleton<NetUtil::NetUtilInternal>::Instance();
-    // GetIp() is empty until something asks for it. RetrieveIp() connects out, so only once.
-    if (netinfo->GetIp().empty()) {
-        netinfo->RetrieveIp();
-    }
-    out->localAddr = NpSignaling::ParseIpv4Nbo(netinfo->GetIp());
-    if (out->localAddr == 0) {
-        out->localAddr = NpSignaling::ParseIpv4Nbo("127.0.0.1");
-    }
-    out->mappedAddr = 0;
-    out->natStatus = 0;
-    NetCtl::OrbisNetCtlNatInfo nat_info{};
-    nat_info.size = sizeof(nat_info);
-    if (NetCtl::sceNetCtlGetNatInfo(&nat_info) >= 0) {
-        out->mappedAddr = nat_info.mapped_addr;
-        out->natStatus = nat_info.nat_type;
-    }
-    if (out->mappedAddr == 0) {
-        const u32 external = netinfo->GetExternalIp();
-        out->mappedAddr = external != 0 ? external : out->localAddr;
-    }
+    const u32 virtual_ip = Libraries::Network::SteamworksHLE::Instance().GetLocalVirtualIp();
+    out->localAddr = virtual_ip;
+    out->mappedAddr = virtual_ip;
+    out->natStatus = 1; // Open NAT (Type 1) over Valve Steam Datagram Relay (SDR)
     out->_pad_14 = 0;
 
-    LOG_INFO(Lib_NpMatching2, "localAddr={:#x} mappedAddr={:#x} natStatus={}", out->localAddr,
-             out->mappedAddr, out->natStatus);
+    LOG_INFO(Lib_NpMatching2, "[PC-P2P] localAddr={:#x} mappedAddr={:#x} natStatus=1 (Open SDR)",
+             out->localAddr, out->mappedAddr);
     return ORBIS_OK;
 }
 

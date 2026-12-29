@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include "common/logging/log.h"
+#include "core/libraries/network/steamworks_hle.h"
 #include "core/libraries/np/np_error.h"
 #include "core/libraries/np/np_handler/np_handler.h"
 #include "core/libraries/np/np_score/np_score.h"
@@ -26,6 +27,12 @@ s32 NpHandler::RecordScore(s32 user_id, s32 service_label, u32 boardId, s32 pcId
         }
     }
     if (!client) {
+        std::string cmt = (comment && commentLen > 0) ? std::string(comment, commentLen) : std::string{};
+        std::vector<uint8_t> ginfo;
+        if (gameInfoData && gameInfoSize > 0) {
+            ginfo.assign(gameInfoData, gameInfoData + gameInfoSize);
+        }
+        Libraries::Network::SteamworksHLE::Instance().ProfileRecordScore(boardId, pcId, score, cmt, ginfo);
         if (req) {
             req->SetResult(ORBIS_OK);
         }
@@ -96,6 +103,11 @@ s32 NpHandler::RecordGameData(s32 user_id, s32 service_label, u32 boardId, s32 p
         }
     }
     if (!client) {
+        std::vector<uint8_t> gdata;
+        if (data && size > 0) {
+            gdata.assign(data, data + size);
+        }
+        Libraries::Network::SteamworksHLE::Instance().ProfileRecordScoreGameData(boardId, pcId, score, gdata);
         if (req) {
             req->SetResult(ORBIS_OK);
         }
@@ -160,6 +172,16 @@ s32 NpHandler::GetGameData(s32 user_id, s32 service_label, u32 boardId, const st
         }
     }
     if (!client) {
+        if (totalSizeOut) *totalSizeOut = 0;
+        if (auto rec = Libraries::Network::SteamworksHLE::Instance().ProfileGetScore(boardId)) {
+            if (!rec->game_data.empty()) {
+                if (totalSizeOut) *totalSizeOut = rec->game_data.size();
+                if (dataOut && recvSize > 0) {
+                    const size_t cp = std::min<size_t>(recvSize, rec->game_data.size());
+                    std::memcpy(dataOut, rec->game_data.data(), cp);
+                }
+            }
+        }
         if (req) {
             req->SetResult(ORBIS_OK);
         }
@@ -289,6 +311,13 @@ s32 NpHandler::GetBoardInfo(s32 user_id, s32 service_label, u32 boardId,
         }
     }
     if (!client) {
+        if (boardInfo) {
+            boardInfo->rankLimit = 100000;
+            boardInfo->updateMode = NpScore::ORBIS_NP_SCORE_NORMAL_UPDATE;
+            boardInfo->sortMode = NpScore::ORBIS_NP_SCORE_DESCENDING_ORDER;
+            boardInfo->uploadNumLimit = 100;
+            boardInfo->uploadSizeLimit = 1024 * 1024;
+        }
         if (req) {
             req->SetResult(ORBIS_OK);
         }
@@ -352,10 +381,49 @@ s32 NpHandler::GetRankingByNpId(s32 user_id, s32 service_label, u32 boardId,
         }
     }
     if (!client) {
-        if (req) {
-            req->SetResult(ORBIS_OK);
+        auto& steam = Libraries::Network::SteamworksHLE::Instance();
+        auto rec = steam.ProfileGetScore(boardId);
+        const std::string myName = steam.GetMyPersonaName();
+        u32 found = 0;
+        for (size_t i = 0; i < npIds.size(); ++i) {
+            if (rankArray) {
+                std::memset(&rankArray[i], 0, sizeof(rankArray[i]));
+                if (rec && (npIds[i].empty() || npIds[i] == myName)) {
+                    rankArray[i].hasData = 1;
+                    steam.FillNpId(reinterpret_cast<uint8_t*>(rankArray[i].rankData.npId.handle.data),
+                                   sizeof(rankArray[i].rankData.npId.handle.data));
+                    rankArray[i].rankData.pcId = rec->pc_id;
+                    rankArray[i].rankData.serialRank = 1;
+                    rankArray[i].rankData.rank = 1;
+                    rankArray[i].rankData.highestRank = 1;
+                    rankArray[i].rankData.hasGameData = rec->game_data.empty() ? 0 : 1;
+                    rankArray[i].rankData.scoreValue = rec->score;
+                    rankArray[i].rankData.recordDate.tick = rec->timestamp * 1000000ULL;
+                    ++found;
+                }
+            }
+            if (commentArray) {
+                std::memset(&commentArray[i], 0, sizeof(commentArray[i]));
+                if (rec && !rec->comment.empty()) {
+                    std::strncpy(commentArray[i].utf8Comment, rec->comment.c_str(),
+                                 sizeof(commentArray[i].utf8Comment) - 1);
+                }
+            }
+            if (infoArray) {
+                std::memset(&infoArray[i], 0, sizeof(infoArray[i]));
+                if (rec && !rec->game_info.empty()) {
+                    const size_t cp = std::min<size_t>(rec->game_info.size(), sizeof(infoArray[i].data));
+                    infoArray[i].infoSize = cp;
+                    std::memcpy(infoArray[i].data, rec->game_info.data(), cp);
+                }
+            }
         }
-        return ORBIS_OK;
+        if (totalRecord) *totalRecord = found;
+        if (lastSortDate) lastSortDate->tick = rec ? rec->timestamp * 1000000ULL : 0;
+        if (req) {
+            req->SetResult(static_cast<s32>(found));
+        }
+        return static_cast<s32>(found);
     }
     if (!client->IsAuthenticated()) {
         LOG_WARNING(NpHandler, "user_id={} not authenticated", user_id);
@@ -429,10 +497,43 @@ s32 NpHandler::GetRankingByRange(s32 user_id, s32 service_label, u32 boardId, u3
         }
     }
     if (!client) {
-        if (req) {
-            req->SetResult(ORBIS_OK);
+        auto& steam = Libraries::Network::SteamworksHLE::Instance();
+        auto rec = steam.ProfileGetScore(boardId);
+        u32 count = 0;
+        if (rec && arrayNum > 0 && startSerialRank <= 1) {
+            count = 1;
+            if (rankArray) {
+                std::memset(&rankArray[0], 0, sizeof(rankArray[0]));
+                steam.FillNpId(reinterpret_cast<uint8_t*>(rankArray[0].npId.handle.data),
+                               sizeof(rankArray[0].npId.handle.data));
+                rankArray[0].pcId = rec->pc_id;
+                rankArray[0].serialRank = 1;
+                rankArray[0].rank = 1;
+                rankArray[0].highestRank = 1;
+                rankArray[0].hasGameData = rec->game_data.empty() ? 0 : 1;
+                rankArray[0].scoreValue = rec->score;
+                rankArray[0].recordDate.tick = rec->timestamp * 1000000ULL;
+            }
+            if (commentArray) {
+                std::memset(&commentArray[0], 0, sizeof(commentArray[0]));
+                std::strncpy(commentArray[0].utf8Comment, rec->comment.c_str(),
+                             sizeof(commentArray[0].utf8Comment) - 1);
+            }
+            if (infoArray) {
+                std::memset(&infoArray[0], 0, sizeof(infoArray[0]));
+                if (!rec->game_info.empty()) {
+                    const size_t cp = std::min<size_t>(rec->game_info.size(), sizeof(infoArray[0].data));
+                    infoArray[0].infoSize = cp;
+                    std::memcpy(infoArray[0].data, rec->game_info.data(), cp);
+                }
+            }
         }
-        return ORBIS_OK;
+        if (totalRecord) *totalRecord = count;
+        if (lastSortDate) lastSortDate->tick = rec ? rec->timestamp * 1000000ULL : 0;
+        if (req) {
+            req->SetResult(static_cast<s32>(count));
+        }
+        return static_cast<s32>(count);
     }
     if (!client->IsAuthenticated()) {
         LOG_WARNING(NpHandler, "user_id={} not authenticated", user_id);

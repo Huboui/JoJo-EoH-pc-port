@@ -201,6 +201,12 @@ void Transport::ThreadMain() {
         {
             std::scoped_lock lock{mutex_};
             deadline = EarliestDeadline();
+            if (config_.sdr_recv) {
+                const auto sdr_poll = Clock::now() + std::chrono::milliseconds(4);
+                if (!deadline || sdr_poll < *deadline) {
+                    deadline = sdr_poll;
+                }
+            }
             sleeping_until_ = deadline.value_or(Clock::time_point::max());
         }
         const auto result = Host::WaitOne(socket_, Host::Readable, kick_, deadline);
@@ -214,6 +220,16 @@ void Transport::ThreadMain() {
         std::scoped_lock lock{mutex_};
         sleeping_until_ = Clock::time_point::min();
         const auto now = Clock::now();
+        if (config_.sdr_recv) {
+            for (int i = 0; i < 256; ++i) {
+                Endpoint sdr_from{};
+                const int n = config_.sdr_recv(receive_buffer_, &sdr_from);
+                if (n <= 0) {
+                    break;
+                }
+                HandlePacket({receive_buffer_.data(), static_cast<size_t>(n)}, sdr_from, now);
+            }
+        }
         for (int i = 0; i < 1024; ++i) { // don't starve timers
             sockaddr_storage from{};
             socklen_t from_len = sizeof(from);
@@ -269,6 +285,9 @@ Error Transport::SendPacket(std::span<const u8> packet, const Endpoint& to) {
             loss_for_testing_) {
             return Error::Ok;
         }
+    }
+    if (config_.sdr_send && config_.sdr_send(packet, to)) {
+        return Error::Ok;
     }
     const auto r =
         Host::SendTo(socket_, packet.data(), packet.size(), 0, to.Sockaddr(), to.Length());

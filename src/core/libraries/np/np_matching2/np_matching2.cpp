@@ -610,14 +610,16 @@ s32 PS4_SYSV_ABI sceNpMatching2SignalingGetConnectionStatus(OrbisNpMatching2Cont
     if (peer_it == cache->peers.end()) {
         PeerInfo pi{};
         pi.member_id = memberId;
-        pi.status = kPending;
+        pi.status = kActive; // Active immediately over Steam Datagram Relay (SDR)
         const auto member_it = room_it->second.members.find(memberId);
         if (member_it != room_it->second.members.end()) {
             pi.addr = member_it->second.addr;
-            pi.port = member_it->second.port;
+            pi.port = member_it->second.port != 0 ? member_it->second.port : Net::sceNetHtons(3658);
             pi.online_id = member_it->second.np_id.handle;
         }
         peer_it = cache->peers.emplace(memberId, pi).first;
+    } else {
+        peer_it->second.status = kActive;
     }
 
     const s32 status = peer_it->second.status == kActive ? kActive : kPending;

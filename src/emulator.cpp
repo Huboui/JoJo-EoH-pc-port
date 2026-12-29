@@ -41,6 +41,7 @@
 #include "core/libraries/libs.h"
 #include "core/libraries/net/net_discovery.h"
 #include "core/libraries/network/steamworks_hle.h"
+#include "input/glyph_manager.h"
 #include "core/libraries/np/np_handler/np_handler.h"
 #include "core/libraries/np/np_trophy.h"
 #include "core/libraries/save_data/save_backup.h"
@@ -115,7 +116,11 @@ void Emulator::Shutdown() {
         // need to give SDL time to do this before the runtime exits
         std::this_thread::sleep_for(std::chrono::milliseconds{10});
     }
+    Input::GlyphManager::Instance().ShutdownSteamInput();
     Libraries::Network::SteamworksHLE::Instance().Shutdown();
+#ifdef _WIN32
+    WSACleanup();
+#endif
     exit_done = true;
 }
 
@@ -447,6 +452,45 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
     }
 
     EmulatorSettings.Load(id);
+    {
+        const auto& lcfg = Input::GlyphManager::Instance().GetConfig();
+        const bool is_online = !Libraries::Network::SteamworksHLE::Instance().IsOfflineMode();
+        EmulatorSettings.SetConnectedToNetwork(is_online);
+        EmulatorSettings.SetDiscordRPCEnabled(lcfg.enable_discord_rpc);
+        EmulatorSettings.SetFsrEnabled(lcfg.fsr_enabled);
+        EmulatorSettings.SetRcasEnabled(lcfg.rcas_enabled);
+        EmulatorSettings.SetPipelineCacheEnabled(lcfg.disk_pipeline_cache);
+        if (lcfg.display_mode == "Windowed") {
+            EmulatorSettings.SetFullScreen(false);
+            EmulatorSettings.SetFullScreenMode("Windowed");
+        } else if (lcfg.display_mode == "Borderless Windowed") {
+            EmulatorSettings.SetFullScreen(true);
+            EmulatorSettings.SetFullScreenMode("Borderless");
+        } else if (lcfg.display_mode == "Exclusive Fullscreen") {
+            EmulatorSettings.SetFullScreen(true);
+            EmulatorSettings.SetFullScreenMode("Fullscreen");
+        }
+        if (lcfg.aspect_ratio.find("21:9") != std::string::npos) EmulatorSettings.SetAspectRatio("21:9");
+        else if (lcfg.aspect_ratio.find("16:10") != std::string::npos) EmulatorSettings.SetAspectRatio("16:10");
+        else if (lcfg.aspect_ratio.find("4:3") != std::string::npos) EmulatorSettings.SetAspectRatio("4:3");
+        else EmulatorSettings.SetAspectRatio("16:9");
+        if (lcfg.render_resolution.find("720p") != std::string::npos) {
+            EmulatorSettings.SetInternalScreenWidth(1280); EmulatorSettings.SetInternalScreenHeight(720);
+            EmulatorSettings.SetWindowWidth(1280); EmulatorSettings.SetWindowHeight(720);
+        } else if (lcfg.render_resolution.find("900p") != std::string::npos) {
+            EmulatorSettings.SetInternalScreenWidth(1600); EmulatorSettings.SetInternalScreenHeight(900);
+            EmulatorSettings.SetWindowWidth(1600); EmulatorSettings.SetWindowHeight(900);
+        } else if (lcfg.render_resolution.find("1440p") != std::string::npos) {
+            EmulatorSettings.SetInternalScreenWidth(2560); EmulatorSettings.SetInternalScreenHeight(1440);
+            EmulatorSettings.SetWindowWidth(2560); EmulatorSettings.SetWindowHeight(1440);
+        } else if (lcfg.render_resolution.find("4K") != std::string::npos || lcfg.render_resolution.find("2160p") != std::string::npos) {
+            EmulatorSettings.SetInternalScreenWidth(3840); EmulatorSettings.SetInternalScreenHeight(2160);
+            EmulatorSettings.SetWindowWidth(3840); EmulatorSettings.SetWindowHeight(2160);
+        } else {
+            EmulatorSettings.SetInternalScreenWidth(1920); EmulatorSettings.SetInternalScreenHeight(1080);
+            EmulatorSettings.SetWindowWidth(1920); EmulatorSettings.SetWindowHeight(1080);
+        }
+    }
     // Switch to configured log
     Common::Log::Switch((!id.empty() && EmulatorSettings.IsLogSeparate()) ? id + ".log"
                                                                           : "shad_log.txt",
@@ -708,25 +752,6 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
         LOG_CRITICAL(Loader, "Failed to load game's eboot.bin: {}", guest_eboot_path);
         Libraries::Network::SteamworksHLE::Instance().Shutdown();
     std::quick_exit(0);
-    }
-
-    auto* main_module = linker->GetModule(0);
-    if (main_module) {
-        VAddr base = main_module->GetBaseAddress();
-        if (base != 0) {
-            uint8_t* patch_site = reinterpret_cast<uint8_t*>(base + 0xb5b720);
-            if (patch_site[0] == 0x8b && patch_site[1] == 0x47 && patch_site[2] == 0x1c && patch_site[3] == 0xc3) {
-#ifdef _WIN32
-                DWORD old_prot = 0;
-                if (VirtualProtect(patch_site, 16, PAGE_EXECUTE_READWRITE, &old_prot)) {
-                    const uint8_t patch[] = {0x48, 0x85, 0xff, 0x74, 0x04, 0x8b, 0x47, 0x1c, 0xc3, 0x31, 0xc0, 0xc3, 0x90, 0x90, 0x90, 0x90};
-                    std::memcpy(patch_site, patch, sizeof(patch));
-                    VirtualProtect(patch_site, 16, old_prot, &old_prot);
-                    LOG_INFO(Loader, "Applied defensive hardening patch to Sony NP Toolkit JSON parser at {:#x}", base + 0xb5b720);
-                }
-#endif
-            }
-        }
     }
 
 #ifdef ENABLE_DISCORD_RPC

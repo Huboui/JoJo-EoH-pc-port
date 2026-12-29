@@ -135,72 +135,17 @@ void NpHandler::Initialize() {
         return;
     }
 
-    if (!EmulatorSettings.IsShadNetEnabled()) {
-        LOG_INFO(NpHandler, "shadNet disabled globally we are in offline mode");
+    if (Libraries::Network::SteamworksHLE::Instance().IsOfflineMode()) {
+        LOG_INFO(NpHandler, "[OFFLINE] NpHandler running in Offline Mode (network/lobby hooks disabled)");
+        const auto def_u = UserManagement.GetDefaultUser();
+        FireStateCallback(def_u.user_id > 0 ? def_u.user_id : 1000, NpManager::OrbisNpState::SignedOut);
         return;
     }
 
-    {
-        const auto [host, port] = ParseServerAddress();
-        const ShadNet::ProbeInfo probe = ShadNet::ProbeServer(host, port);
-        if (probe.result != ShadNet::ProbeResult::Ok) {
-            EmulatorSettings.SetShadNetSessionDisabled(true);
-            switch (probe.result) {
-            case ShadNet::ProbeResult::VersionMismatch:
-                LOG_WARNING(NpHandler,
-                            "shadNet server {}:{} protocol version mismatch (server v{}, emulator "
-                            "v{}); disabling shadNet for this run (saved setting unchanged)",
-                            host, port, probe.server_version, ShadNet::SHAD_PROTOCOL_VERSION);
-                ImGui::ShadNetNotify::Push(
-                    ImGui::ShadNetNotify::Kind::Info,
-                    fmt::format("shadNet protocol version mismatch (server v{}, emulator v{}). "
-                                "Please update shadPS4. Online features are disabled for this "
-                                "session.",
-                                probe.server_version, ShadNet::SHAD_PROTOCOL_VERSION));
-                break;
-            case ShadNet::ProbeResult::ProtocolError:
-                LOG_WARNING(NpHandler,
-                            "shadNet server {}:{} sent an invalid ServerInfo handshake; disabling "
-                            "shadNet for this run (saved setting unchanged)",
-                            host, port);
-                ImGui::ShadNetNotify::Push(
-                    ImGui::ShadNetNotify::Kind::Info,
-                    fmt::format("shadNet server ({}:{}) uses an incompatible protocol. Online "
-                                "features are disabled for this session.",
-                                host, port));
-                break;
-            default: // Unreachable
-                LOG_WARNING(NpHandler,
-                            "shadNet server {}:{} is offline/unreachable; disabling shadNet for "
-                            "this run (saved setting unchanged)",
-                            host, port);
-                ImGui::ShadNetNotify::Push(
-                    ImGui::ShadNetNotify::Kind::Info,
-                    fmt::format("shadNet server ({}:{}) is offline. Online features are disabled "
-                                "for this session.",
-                                host, port));
-                break;
-            }
-            return;
-        }
-    }
-
-    const auto logged_in = UserManagement.GetLoggedInUsers(); // get all login users
-    int connected_count = 0;
-    for (int i = 0; i < Libraries::UserService::ORBIS_USER_SERVICE_MAX_LOGIN_USERS; ++i) {
-        const User* u = logged_in[i];
-        if (!u)
-            continue;
-        if (ConnectUserById(u->user_id))
-            ++connected_count;
-    }
-
-    if (connected_count == 0) {
-        LOG_WARNING(NpHandler, "no users connected to shadNet");
-        return;
-    }
-
-    StartWorker();
+    // Pure PC P2P Steamworks Mode: bypass external shadNet central server probe
+    LOG_INFO(NpHandler, "[PC-P2P] NpHandler initialized in Steamworks P2P mode (zero central PSN/shadNet server calls)");
+    const auto def_u = UserManagement.GetDefaultUser();
+    FireStateCallback(def_u.user_id > 0 ? def_u.user_id : 1000, NpManager::OrbisNpState::SignedIn);
 }
 
 void NpHandler::Shutdown() {
@@ -527,17 +472,20 @@ void NpHandler::TryReconnect() {
 }
 
 bool NpHandler::IsPsnSignedIn(s32 user_id) const {
+    if (Libraries::Network::SteamworksHLE::Instance().IsOfflineMode()) {
+        return false;
+    }
     std::lock_guard lock(m_mutex_clients);
     auto it = m_clients.find(user_id);
     if (it != m_clients.end() && it->second->IsAuthenticated()) {
         return true;
     }
-    // HLE offline/LAN fallback: always authenticated
+    // HLE offline/LAN fallback: always authenticated when Online P2P mode is active
     return true;
 }
 
 bool NpHandler::IsAnySignedIn() const {
-    return true;
+    return !Libraries::Network::SteamworksHLE::Instance().IsOfflineMode();
 }
 
 OrbisNpId NpHandler::GetNpId(s32 user_id) const {
@@ -585,6 +533,9 @@ std::string NpHandler::GetBearerToken(s32 user_id) const {
 }
 
 u32 NpHandler::GetLocalIpAddr(s32 user_id) const {
+    if (Libraries::Network::SteamworksHLE::Instance().IsActive()) {
+        return Libraries::Network::SteamworksHLE::Instance().GetLocalVirtualIp();
+    }
     std::lock_guard lock(m_mutex_clients);
     auto it = m_clients.find(user_id);
     return it != m_clients.end() ? it->second->GetAddrLocal() : 0;

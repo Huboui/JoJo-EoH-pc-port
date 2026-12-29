@@ -68,9 +68,14 @@ int PS4_SYSV_ABI scePadConnectPort() {
 
 int PS4_SYSV_ABI scePadDeviceClassGetExtendedInformation(
     s32 handle, OrbisPadDeviceClassExtendedInformation* pExtInfo) {
-    auto it = handle_to_controller_map.find(handle);
-    if (it == handle_to_controller_map.end()) {
-        return ORBIS_PAD_ERROR_INVALID_HANDLE;
+    if (!pExtInfo) {
+        return ORBIS_PAD_ERROR_INVALID_ARG;
+    }
+    {
+        std::scoped_lock lock{g_pad_mutex};
+        if (handle_to_controller_map.find(handle) == handle_to_controller_map.end()) {
+            return ORBIS_PAD_ERROR_INVALID_HANDLE;
+        }
     }
     LOG_ERROR(Lib_Pad, "(STUBBED) called");
     std::memset(pExtInfo, 0, sizeof(OrbisPadDeviceClassExtendedInformation));
@@ -138,11 +143,19 @@ int PS4_SYSV_ABI scePadGetCapability() {
 
 int PS4_SYSV_ABI scePadGetControllerInformation(s32 handle, OrbisPadControllerInformation* pInfo) {
     LOG_DEBUG(Lib_Pad, "called handle = {}", handle);
-    auto it = handle_to_controller_map.find(handle);
-    if (it == handle_to_controller_map.end()) {
-        return ORBIS_PAD_ERROR_INVALID_HANDLE;
+    if (!pInfo) {
+        return ORBIS_PAD_ERROR_INVALID_ARG;
     }
-    const Input::State state = it->second->ReadState();
+    GameController* controller = nullptr;
+    {
+        std::scoped_lock lock{g_pad_mutex};
+        auto it = handle_to_controller_map.find(handle);
+        if (it == handle_to_controller_map.end() || !it->second) {
+            return ORBIS_PAD_ERROR_INVALID_HANDLE;
+        }
+        controller = it->second;
+    }
+    const Input::State state = controller->ReadState();
 
     std::memset(pInfo, 0, sizeof(OrbisPadControllerInformation));
     pInfo->touchPadInfo.pixelDensity = 1;
@@ -179,6 +192,9 @@ int PS4_SYSV_ABI scePadGetDeviceInfo() {
 int PS4_SYSV_ABI scePadGetExtControllerInformation(s32 handle,
                                                    OrbisPadExtendedControllerInformation* pInfo) {
     LOG_INFO(Lib_Pad, "called handle = {}", handle);
+    if (!pInfo) {
+        return ORBIS_PAD_ERROR_INVALID_ARG;
+    }
     std::memset(pInfo, 0, sizeof(OrbisPadExtendedControllerInformation));
     return scePadGetControllerInformation(handle, &pInfo->base);
 }
@@ -201,6 +217,7 @@ int PS4_SYSV_ABI scePadGetHandle(Libraries::UserService::OrbisUserServiceUserId 
     if (userId == -1) {
         return ORBIS_PAD_ERROR_DEVICE_NO_HANDLE;
     }
+    std::scoped_lock lock{g_pad_mutex};
     auto it = pad_handle_map.find({userId, type, index});
     if (it == pad_handle_map.end()) {
         return ORBIS_PAD_ERROR_DEVICE_NO_HANDLE;

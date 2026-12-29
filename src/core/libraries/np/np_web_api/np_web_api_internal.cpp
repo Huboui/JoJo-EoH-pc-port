@@ -21,7 +21,46 @@
 
 namespace Libraries::Np::NpWebApi {
 
-static void ProcessHleWebApiRequest(OrbisNpWebApiRequest* request, const void* pData, u64 dataSize) {
+static std::string BuildSessionMembersJson(const std::string& fallbackId) {
+    auto snap = Libraries::Network::SteamworksHLE::Instance().GetCurrentRoomSnapshot();
+    if (!snap || snap->members.empty()) {
+        return "[{\"onlineId\":\"" + fallbackId + "\",\"platform\":\"PS4\"}]";
+    }
+    std::string out = "[";
+    for (size_t i = 0; i < snap->members.size(); ++i) {
+        if (i > 0) out += ",";
+        const std::string& oid =
+            snap->members[i].online_id.empty() ? fallbackId : snap->members[i].online_id;
+        out += "{\"onlineId\":\"" + oid + "\",\"platform\":\"PS4\"}";
+    }
+    out += "]";
+    return out;
+}
+
+static std::string BuildSessionObjectJson(const std::string& sid, const std::string& myId) {
+    auto snap = Libraries::Network::SteamworksHLE::Instance().GetCurrentRoomSnapshot();
+    const std::string creatorId =
+        (snap && !snap->owner_online_id.empty()) ? snap->owner_online_id : myId;
+    const int maxUsers = (snap && snap->max_slots >= 2) ? static_cast<int>(snap->max_slots) : 2;
+    const int memberCount = (snap && !snap->members.empty()) ? static_cast<int>(snap->members.size()) : 1;
+    const std::string membersJson = BuildSessionMembersJson(myId);
+
+    return "{\"sessionId\":\"" + sid + "\","
+           "\"sessionPrivacy\":\"public\","
+           "\"sessionName\":\"JJBA_EOH_SESSION\","
+           "\"sessionStatus\":\"open\","
+           "\"sessionType\":\"owner-bind\","
+           "\"sessionMaxUser\":" + std::to_string(maxUsers) + ","
+           "\"sessionCreateTimestamp\":\"2026-12-09T12:00:00Z\","
+           "\"sessionCreator\":{\"onlineId\":\"" + creatorId + "\",\"platform\":\"PS4\"},"
+           "\"members\":" + membersJson + ","
+           "\"availablePlatforms\":[\"PS4\"],"
+           "\"sessionLockFlag\":\"false\","
+           "\"memberCount\":" + std::to_string(memberCount) + ","
+           "\"friends\":[]}";
+}
+
+static void ProcessHleWebApiRequest(OrbisNpWebApiRequest* request, const void* /*pData*/, u64 /*dataSize*/) {
     request->is_hle = true;
     request->hle_read_offset = 0;
     request->hle_http_status = 200;
@@ -30,78 +69,50 @@ static void ProcessHleWebApiRequest(OrbisNpWebApiRequest* request, const void* p
     const std::string& path = request->userPath;
     const auto method = request->userMethod;
 
-    LOG_INFO(Lib_NpWebApi, "[HLE WebAPI] Handling group='{}' path='{}' method={}", group, path,
+    auto& steam = Libraries::Network::SteamworksHLE::Instance();
+    const std::string myId = steam.GetMyPersonaName();
+
+    LOG_INFO(Lib_NpWebApi, "[HLE WebAPI] group='{}' path='{}' method={}", group, path,
              static_cast<int>(method));
 
     if (method == ORBIS_NP_WEBAPI_HTTP_METHOD_DELETE) {
-        request->hle_http_status = 204; // 204 No Content for DELETE
+        request->hle_http_status = 204;
         request->hle_response_body.clear();
-        LOG_INFO(Lib_NpWebApi, "[HLE WebAPI] Handled DELETE with 204 No Content for group='{}' path='{}'",
-                 group, path);
+        if (group == "sessionInvitation" && path.find("/sessions/") != std::string::npos) {
+            steam.ClearRichPresenceConnect();
+            steam.SetRichPresenceStatus("In Menus", 0);
+        }
         return;
     }
 
     if (method == ORBIS_NP_WEBAPI_HTTP_METHOD_PUT) {
-        request->hle_http_status = 204; // 204 No Content for PUT
+        request->hle_http_status = 204;
         request->hle_response_body.clear();
-        LOG_INFO(Lib_NpWebApi, "[HLE WebAPI] Handled PUT with 204 No Content for group='{}' path='{}'",
-                 group, path);
         return;
     }
 
     if (group == "sessionInvitation") {
+        const uint64_t lobbyId = steam.GetCurrentLobbyId();
+        const std::string sid = steam.GetCurrentSessionId();
+
         if (method == ORBIS_NP_WEBAPI_HTTP_METHOD_POST && (path == "/v1/sessions/" || path == "/v1/sessions")) {
-            request->hle_http_status = 201; // Created
-            uint64_t lobbyId = Libraries::Network::SteamworksHLE::Instance().GetCurrentLobbyId();
-            if (lobbyId == 0 && Libraries::Network::SteamworksHLE::Instance().IsActive()) {
-                Libraries::Network::SteamworksHLE::Instance().CreateLobby(2, false);
-                lobbyId = Libraries::Network::SteamworksHLE::Instance().GetCurrentLobbyId();
-            }
-            std::string sid = lobbyId != 0 ? std::to_string(lobbyId) : "1000100010001";
-            std::string my_id = "huboui";
-            if (Libraries::Network::SteamworksHLE::Instance().IsActive()) {
-                std::string steam_name = Libraries::Network::SteamworksHLE::Instance().GetMyPersonaName();
-                if (!steam_name.empty()) {
-                    my_id = steam_name;
-                }
-            }
-            request->hle_response_body =
-                "{\"sessionId\":\"" + sid + "\","
-                "\"sessionPrivacy\":\"private\","
-                "\"sessionName\":\"JJBA_EOH_SESSION\","
-                "\"sessionStatus\":\"open\","
-                "\"sessionType\":\"owner-bind\","
-                "\"sessionMaxUser\":2,"
-                "\"sessionCreateTimestamp\":1478275200,"
-                "\"sessionCreator\":\"" + my_id + "\","
-                "\"members\":[{\"onlineId\":\"" + my_id + "\",\"platform\":\"PS4\"}],"
-                "\"availablePlatforms\":[\"PS4\"],"
-                "\"sessionLockFlag\":false,"
-                "\"memberCount\":1,"
-                "\"friends\":[]}";
-            LOG_INFO(Lib_NpWebApi, "[HLE WebAPI] Created session sessionId='{}' player='{}'", sid, my_id);
+            request->hle_http_status = 201;
+            steam.SetRichPresenceStatus("In an Online Lobby", lobbyId);
+            request->hle_response_body = BuildSessionObjectJson(sid, myId);
+            LOG_INFO(Lib_NpWebApi, "[HLE WebAPI] Created session sessionId='{}' player='{}'", sid, myId);
             return;
         }
 
         if (method == ORBIS_NP_WEBAPI_HTTP_METHOD_POST && path.find("/invitations") != std::string::npos) {
-            request->hle_http_status = 201; // Created
-            if (Libraries::Network::SteamworksHLE::Instance().IsActive()) {
-                Libraries::Network::SteamworksHLE::Instance().OpenInviteOverlay();
-            }
+            request->hle_http_status = 201;
+            steam.OpenInviteOverlay();
             request->hle_response_body = "{\"invitationId\":\"1\"}";
             return;
         }
 
         if (path.find("/members") != std::string::npos) {
             request->hle_http_status = 200;
-            std::string my_id = "huboui";
-            if (Libraries::Network::SteamworksHLE::Instance().IsActive()) {
-                std::string steam_name = Libraries::Network::SteamworksHLE::Instance().GetMyPersonaName();
-                if (!steam_name.empty()) {
-                    my_id = steam_name;
-                }
-            }
-            request->hle_response_body = "{\"members\":[{\"onlineId\":\"" + my_id + "\",\"platform\":\"PS4\"}]}";
+            request->hle_response_body = "{\"members\":" + BuildSessionMembersJson(myId) + "}";
             return;
         }
 
@@ -113,29 +124,7 @@ static void ProcessHleWebApiRequest(OrbisNpWebApiRequest* request, const void* p
 
         if (path.find("/sessions") != std::string::npos) {
             request->hle_http_status = 200;
-            uint64_t lobbyId = Libraries::Network::SteamworksHLE::Instance().GetCurrentLobbyId();
-            std::string sid = lobbyId != 0 ? std::to_string(lobbyId) : "1000100010001";
-            std::string my_id = "huboui";
-            if (Libraries::Network::SteamworksHLE::Instance().IsActive()) {
-                std::string steam_name = Libraries::Network::SteamworksHLE::Instance().GetMyPersonaName();
-                if (!steam_name.empty()) {
-                    my_id = steam_name;
-                }
-            }
-            request->hle_response_body =
-                "{\"sessionId\":\"" + sid + "\","
-                "\"sessionName\":\"JJBA_EOH_SESSION\","
-                "\"sessionType\":\"owner-bind\","
-                "\"sessionPrivacy\":\"private\","
-                "\"sessionMaxUser\":2,"
-                "\"sessionStatus\":\"open\","
-                "\"sessionLockFlag\":false,"
-                "\"availablePlatforms\":[\"PS4\"],"
-                "\"sessionCreateTimestamp\":1478275200,"
-                "\"sessionCreator\":\"" + my_id + "\","
-                "\"members\":[{\"onlineId\":\"" + my_id + "\",\"platform\":\"PS4\"}],"
-                "\"memberCount\":1,"
-                "\"friends\":[]}";
+            request->hle_response_body = BuildSessionObjectJson(sid, myId);
             return;
         }
 
@@ -163,8 +152,8 @@ static void ProcessHleWebApiRequest(OrbisNpWebApiRequest* request, const void* p
         }
         request->hle_http_status = 200;
         request->hle_response_body =
-            "{\"onlineId\":\"huboui\",\"region\":\"us\",\"npId\":\"huboui\","
-            "\"personalDetail\":{\"firstName\":\"Jojo\",\"lastName\":\"Player\"},"
+            "{\"onlineId\":\"" + myId + "\",\"region\":\"us\",\"npId\":\"" + myId + "\","
+            "\"personalDetail\":{\"firstName\":\"" + myId + "\",\"lastName\":\"\"},"
             "\"presence\":{\"onlineStatus\":\"online\"}}";
         return;
     }

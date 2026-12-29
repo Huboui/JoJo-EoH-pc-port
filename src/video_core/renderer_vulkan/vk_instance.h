@@ -325,6 +325,11 @@ public:
         return properties.deviceType == vk::PhysicalDeviceType::eIntegratedGpu;
     }
 
+    /// Returns true if the device is a Qualcomm Adreno GPU.
+    bool IsQualcommAdreno() const {
+        return is_qualcomm_adreno;
+    }
+
     /// Returns the pipeline cache unique identifier
     const auto GetPipelineCacheUUID() const {
         return properties.pipelineCacheUUID;
@@ -491,6 +496,10 @@ private:
     /// Gets the supported feature flags for a format.
     [[nodiscard]] vk::FormatFeatureFlags2 GetFormatFeatureFlags(vk::Format format) const;
 
+    /// Returns true if optimalTilingFeatures for a format includes all requested flags.
+    [[nodiscard]] bool HasOptimalFormatFeature(vk::Format format,
+                                               vk::FormatFeatureFlags2 flags) const;
+
 private:
     vk::UniqueInstance instance;
     vk::PhysicalDevice physical_device;
@@ -550,6 +559,7 @@ private:
     bool shader_clock{};
     bool supports_memory_budget{};
     bool supports_block_texel_view{};
+    bool is_qualcomm_adreno{};
     u64 total_memory_budget{};
     std::vector<size_t> valid_heaps;
 };

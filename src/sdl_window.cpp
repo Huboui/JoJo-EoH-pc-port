@@ -19,6 +19,7 @@
 #include "core/devtools/layer.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/time.h"
+#include "core/libraries/network/steamworks_hle.h"
 #include "core/libraries/pad/pad.h"
 #include "core/libraries/system/userservice.h"
 #include "core/user_settings.h"
@@ -26,6 +27,7 @@
 
 #include "imgui/renderer/imgui_core.h"
 #include "input/controller.h"
+#include "input/glyph_manager.h"
 #include "input/input_handler.h"
 #include "input/input_mouse.h"
 #include "sdl_window.h"
@@ -215,9 +217,9 @@ void WindowSDL::SetIcon(std::span<const u8> png_data) {
 
 void WindowSDL::WaitEvent() {
     // Called on main thread
-#ifdef _WIN32
-    // Callbacks are pumped on a single dedicated thread in SteamworksHLE::CallbackThread.
-#endif
+    // Pump Steamworks callbacks once per frame on the main loop (no-op in Offline Mode)
+    Libraries::Network::SteamworksHLE::Instance().RunCallbacks();
+    Input::GlyphManager::Instance().Update();
     SDL_Event event;
 
     if (!SDL_WaitEventTimeout(&event, 16)) {
@@ -256,6 +258,11 @@ void WindowSDL::WaitEvent() {
     case SDL_EVENT_GAMEPAD_ADDED:
     case SDL_EVENT_GAMEPAD_REMOVED:
         controllers->TryOpenSDLControllers();
+        if (event.type == SDL_EVENT_GAMEPAD_ADDED && (*controllers)[0]->m_sdl_gamepad) {
+            Input::GlyphManager::Instance().NotifyGamepadConnected((*controllers)[0]->m_sdl_gamepad);
+        } else if (event.type == SDL_EVENT_GAMEPAD_REMOVED && !(*controllers)[0]->m_sdl_gamepad) {
+            Input::GlyphManager::Instance().NotifyGamepadDisconnected();
+        }
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
@@ -405,7 +412,13 @@ void WindowSDL::OnKeyboardMouseInput(const SDL_Event* event) {
     // if it's a wheel event, make a timer that turns it off after a set time
     if (event->type == SDL_EVENT_MOUSE_WHEEL) {
         const SDL_Event* copy = new SDL_Event(*event);
-        SDL_AddTimer(33, wheelOffCallback, (void*)copy);
+        if (SDL_AddTimer(33, wheelOffCallback, (void*)copy) == 0) {
+            delete copy;
+        }
+    }
+
+    if (event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        Input::GlyphManager::Instance().NotifyKeyboardMouseInput();
     }
 
     // add/remove it from the list
@@ -424,6 +437,13 @@ void WindowSDL::OnGamepadEvent(const SDL_Event* event) {
 
     const bool is_button_event = (event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
                                   event->type == SDL_EVENT_GAMEPAD_BUTTON_UP);
+
+    if (is_button_event && input_down) {
+        Input::GlyphManager::Instance().NotifyControllerInput(true);
+    } else if (event->type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+               std::abs(static_cast<int>(event->gaxis.value)) > 18000) {
+        Input::GlyphManager::Instance().NotifyControllerInput(true);
+    }
 
     if (is_button_event &&
         (event->gbutton.button == SDL_GAMEPAD_BUTTON_TOUCHPAD ||
@@ -498,6 +518,7 @@ void SetWindowIcon(SDL_Window* window, const std::vector<u8>& png) {
                                                  imageData, imageWidth * numChannels);
     if (surface == nullptr) {
         LOG_ERROR(Core, "Failed to create SDL surface for window icon: {}", SDL_GetError());
+        return;
     }
     if (!SDL_SetWindowIcon(window, surface)) {
         LOG_ERROR(Core, "Failed to set SDL window icon: {}", SDL_GetError());
