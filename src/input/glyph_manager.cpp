@@ -21,7 +21,9 @@
 #include "common/path_util.h"
 #include "core/libraries/network/steamworks_hle.h"
 #include "core/memory.h"
+#ifndef EOH_NO_STEAMWORKS_SDK
 #include "steam/steam_api.h"
+#endif
 
 namespace Input {
 
@@ -486,6 +488,7 @@ void DrawBitmapFallbackText(GlyphImage& img, const std::string& text,
         case '9': return {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C};
         case '+': return {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00};
         case '-': return {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00};
+        case '*': return {0x00, 0x15, 0x0E, 0x1F, 0x0E, 0x15, 0x00};
         case '/': return {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10};
         case '.': return {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C};
         case ',': return {0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08};
@@ -731,8 +734,20 @@ std::string GlyphManager::NormalizeBindingKeyName(const std::string& raw) {
     if (k == "mmb" || k == "mouse_middle" || k == "mousemiddle") return "middlebutton";
     if (k == "mouse4" || k == "m4" || k == "x1") return "sidebuttonback";
     if (k == "mouse5" || k == "m5" || k == "x2") return "sidebuttonforward";
-    if (k == "mwheelup" || k == "wheel_up") return "mousewheelup";
-    if (k == "mwheeldown" || k == "wheel_down") return "mousewheeldown";
+    if (k == "mwheelup" || k == "wheel_up" || k == "scrollup") return "mousewheelup";
+    if (k == "mwheeldown" || k == "wheel_down" || k == "scrolldown") return "mousewheeldown";
+    if (k == "kpmultiply" || k == "kp_multiply" || k == "numpad_multiply") return "kpasterisk";
+    if (k == "kpdivide" || k == "kp_divide" || k == "numpad_divide") return "kpslash";
+    if (k == "kpadd" || k == "kp_add" || k == "numpad_add") return "kpplus";
+    if (k == "kpsubtract" || k == "kp_subtract" || k == "numpad_subtract") return "kpminus";
+    if (k == "kpdecimal" || k == "kp_decimal" || k == "kpdot" || k == "numpad_decimal") return "kpperiod";
+    if (k == "kp_enter" || k == "numpad_enter") return "kpenter";
+    if (k.size() == 7 && k.rfind("numpad", 0) == 0 && std::isdigit(static_cast<unsigned char>(k[6]))) {
+        return std::string("kp") + k[6];
+    }
+    if (k.size() == 4 && k.rfind("kp_", 0) == 0 && std::isdigit(static_cast<unsigned char>(k[3]))) {
+        return std::string("kp") + k[3];
+    }
     if (k == "esc") return "escape";
     if (k == "ctrl") return "lctrl";
     if (k == "shift") return "lshift";
@@ -749,6 +764,19 @@ std::string GlyphManager::FormatKeycapLabel(const std::string& normalized_key) {
     if (k == "sidebuttonforward") return "M5";
     if (k == "mousewheelup") return "MWU";
     if (k == "mousewheeldown") return "MWD";
+    if (k == "mousewheelleft") return "MWL";
+    if (k == "mousewheelright") return "MWR";
+    if (k.size() == 3 && k.rfind("kp", 0) == 0 && std::isdigit(static_cast<unsigned char>(k[2]))) {
+        return std::string("KP") + k[2];
+    }
+    if (k == "kpplus") return "KP+";
+    if (k == "kpminus") return "KP-";
+    if (k == "kpasterisk") return "KP*";
+    if (k == "kpslash") return "KP/";
+    if (k == "kpperiod") return "KP.";
+    if (k == "kpcomma") return "KP,";
+    if (k == "kpequals") return "KP=";
+    if (k == "kpenter") return "KPE";
     if (k == "space") return "SPC";
     if (k == "enter") return "ENT";
     if (k == "escape") return "ESC";
@@ -856,6 +884,8 @@ bool GlyphManager::LoadLauncherConfig(const std::filesystem::path& exe_dir, bool
                         m_config.close_launcher_on_launch = bval;
                     } else if (key == "enable_discord_rpc") {
                         m_config.enable_discord_rpc = bval;
+                    } else if (key == "game_language") {
+                        m_config.game_language = sval;
                     }
                 } else if (section == "display") {
                     if (key == "display_mode") m_config.display_mode = sval;
@@ -865,12 +895,21 @@ bool GlyphManager::LoadLauncherConfig(const std::filesystem::path& exe_dir, bool
                     else if (key == "rcas_enabled") m_config.rcas_enabled = bval;
                     else if (key == "disk_pipeline_cache") m_config.disk_pipeline_cache = bval;
                     else if (key == "high_cpu_priority") m_config.high_cpu_priority = bval;
+                    else if (key == "enable_60fps") m_config.enable_60fps = bval;
+                    else if (key == "enable_custom_textures") m_config.enable_custom_textures = bval;
                 } else if (section == "optiscaler") {
                     if (key == "backend") m_config.optiscaler_backend = sval;
                     else if (key == "quality") m_config.optiscaler_quality = sval;
                 } else if (section == "controls") {
                     if (key == "active_input_device") m_config.active_input_device = sval;
                     else if (key == "prompt_style") m_config.prompt_style = sval;
+                    else if (key == "enable_mouse_camera") m_config.enable_mouse_camera = bval;
+                    else if (key == "mouse_sensitivity") {
+                        try {
+                            m_config.mouse_sensitivity = std::clamp(std::stof(sval), 0.1f, 5.0f);
+                        } catch (...) {
+                        }
+                    }
                 } else if (section == "controls.keybindings") {
                     m_config.keybindings[key] = NormalizeBindingKeyName(sval);
                 }
@@ -894,6 +933,8 @@ bool GlyphManager::LoadLauncherConfig(const std::filesystem::path& exe_dir, bool
                     m_config.rcas_enabled = d.value("rcas_enabled", m_config.rcas_enabled);
                     m_config.disk_pipeline_cache = d.value("disk_pipeline_cache", m_config.disk_pipeline_cache);
                     m_config.high_cpu_priority = d.value("high_cpu_priority", m_config.high_cpu_priority);
+                    m_config.enable_60fps = d.value("enable_60fps", m_config.enable_60fps);
+                    m_config.enable_custom_textures = d.value("enable_custom_textures", m_config.enable_custom_textures);
                 }
                 if (j.contains("optiscaler")) {
                     const auto& o = j["optiscaler"];
@@ -904,6 +945,9 @@ bool GlyphManager::LoadLauncherConfig(const std::filesystem::path& exe_dir, bool
                     const auto& c = j["controls"];
                     m_config.active_input_device = c.value("active_input_device", m_config.active_input_device);
                     m_config.prompt_style = c.value("prompt_style", m_config.prompt_style);
+                    m_config.enable_mouse_camera = c.value("enable_mouse_camera", m_config.enable_mouse_camera);
+                    m_config.mouse_sensitivity = std::clamp(
+                        c.value("mouse_sensitivity", m_config.mouse_sensitivity), 0.1f, 5.0f);
                     if (c.contains("keybindings") && c["keybindings"].is_object()) {
                         for (auto& [k, v] : c["keybindings"].items()) {
                             m_config.keybindings[k] = NormalizeBindingKeyName(v.get<std::string>());
@@ -914,6 +958,7 @@ bool GlyphManager::LoadLauncherConfig(const std::filesystem::path& exe_dir, bool
                     const auto& g = j["general"];
                     m_config.close_launcher_on_launch = g.value("close_launcher_on_launch", true);
                     m_config.enable_discord_rpc = g.value("enable_discord_rpc", true);
+                    m_config.game_language = g.value("game_language", m_config.game_language);
                 }
                 loaded = true;
                 LOG_INFO(Input, "[GlyphManager] Loaded legacy config from {}", json_path.string());
@@ -957,23 +1002,24 @@ bool GlyphManager::LoadLauncherConfig(const std::filesystem::path& exe_dir, bool
     }
 
     if (sync_input_ini) {
-        SyncInputConfigFiles(m_config);
+        SyncInputConfigFiles(m_config, exe_dir);
     }
 
     m_last_device_switch = std::chrono::steady_clock::now();
-    // Kick off atlas signature read strictly from local game_data CPK (read-only)
-    LoadOriginalAtlasSignatures(exe_dir / "game_data" / "CUSA04909");
+    // Kick off atlas signature read strictly from local game_data CPK (read-only, any EoH region)
+    LoadOriginalAtlasSignatures(exe_dir / "game_data");
     RebuildGlyphsAndAtlasesIfNeeded(true);
     return loaded;
 }
 
-void GlyphManager::SyncInputConfigFiles(const LauncherConfigData& cfg) {
+void GlyphManager::SyncInputConfigFiles(const LauncherConfigData& cfg,
+                                        const std::filesystem::path& exe_dir) {
     const auto input_dir = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "input_config";
     std::error_code ec;
     std::filesystem::create_directories(input_dir, ec);
 
     std::stringstream ss;
-    ss << "# JoJo's Bizarre Adventure: Eyes of Heaven (CUSA04909) Input Configuration\n";
+    ss << "# JoJo's Bizarre Adventure: Eyes of Heaven (Multi-Region) Input Configuration\n";
     ss << "# Synced automatically from launcher_config.toml\n\n";
     for (const auto& [btn, raw_key] : cfg.keybindings) {
         const std::string key = NormalizeBindingKeyName(raw_key);
@@ -982,6 +1028,12 @@ void GlyphManager::SyncInputConfigFiles(const LauncherConfigData& cfg) {
         } else {
             ss << btn << " = " << key << "\n";
         }
+    }
+    if (cfg.enable_mouse_camera) {
+        const float sens = std::clamp(cfg.mouse_sensitivity, 0.1f, 5.0f);
+        ss << "\n# Mouse Camera (Mouse -> Right Stick)\n";
+        ss << "mouse_to_joystick = right\n";
+        ss << "mouse_movement_params = 0.35, " << sens << ", 0.125\n";
     }
     ss << "\n# Standard Controller mappings\n";
     ss << "triangle = triangle\ncross = cross\nsquare = square\ncircle = circle\n";
@@ -993,8 +1045,34 @@ void GlyphManager::SyncInputConfigFiles(const LauncherConfigData& cfg) {
     ss << "analog_deadzone = leftjoystick, 5, 127\n";
     ss << "analog_deadzone = rightjoystick, 5, 127\n";
 
+    // Write to all known EoH region Title IDs + default.ini + any detected game_data/CUSA* folder
+    std::vector<std::string> targets = {
+        "CUSA04909.ini", "CUSA03027.ini", "CUSA02631.ini", "CUSA04897.ini", "default.ini",
+    };
+    auto add_detected_cusa = [&](const std::filesystem::path& gd_root) {
+        std::error_code dir_ec;
+        if (!std::filesystem::exists(gd_root, dir_ec) || !std::filesystem::is_directory(gd_root, dir_ec)) {
+            return;
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(gd_root, dir_ec)) {
+            if (!entry.is_directory(dir_ec)) {
+                continue;
+            }
+            const std::string fname = entry.path().filename().string();
+            const std::string upper = ToUpperAscii(fname);
+            if (upper.rfind("CUSA", 0) == 0 && upper.size() >= 9) {
+                const std::string ini_name = upper + ".ini";
+                if (std::find(targets.begin(), targets.end(), ini_name) == targets.end()) {
+                    targets.push_back(ini_name);
+                }
+            }
+        }
+    };
+    add_detected_cusa(exe_dir / "game_data");
+    add_detected_cusa(std::filesystem::current_path() / "game_data");
+
     const std::string content = ss.str();
-    for (const char* name : {"CUSA04909.ini", "default.ini"}) {
+    for (const auto& name : targets) {
         std::ofstream f(input_dir / name, std::ios::trunc);
         if (f.is_open()) {
             f << content;
@@ -1007,31 +1085,29 @@ void GlyphManager::InitializeSteamInput() {
     if (steam.IsOfflineMode() || !steam.IsActive()) {
         return;
     }
-    if (m_steam_input_initialized.load(std::memory_order_acquire)) {
-        return;
-    }
-    if (SteamInput() && SteamInput()->Init(true)) {
-        m_steam_input_initialized.store(true, std::memory_order_release);
-        LOG_INFO(Input, "[GlyphManager] Steam Input API initialized (Online mode).");
-        std::scoped_lock lk(m_mutex);
-        PollSteamInputLocked();
-        RebuildGlyphsAndAtlasesIfNeeded(true);
-    } else {
-        LOG_WARNING(Input, "[GlyphManager] SteamInput()->Init() failed; falling back to SDL3 controller detection.");
-    }
+    // Intentionally do NOT call SteamInput()->Init(true) under Spacewar (AppID 480):
+    // activating Spacewar's Steam Input action manifest causes Steam to hijack/suppress
+    // XInput & SDL3 gamepad input for Xbox/Steam Input controllers (GitHub Issue #2).
+    // GlyphManager already provides full SDL3 controller detection + built-in glyph rendering.
+    LOG_INFO(Input, "[GlyphManager] Skipping SteamInput()->Init() (AppID 480 compatibility); using SDL3 controller detection & built-in glyphs.");
 }
 
 void GlyphManager::ShutdownSteamInput() {
     if (!m_steam_input_initialized.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
+#ifndef EOH_NO_STEAMWORKS_SDK
     if (SteamInput()) {
         SteamInput()->Shutdown();
     }
+#endif
     LOG_INFO(Input, "[GlyphManager] Steam Input API shut down.");
 }
 
 void GlyphManager::PollSteamInputLocked() {
+#ifdef EOH_NO_STEAMWORKS_SDK
+    return;
+#else
     if (!m_steam_input_initialized.load(std::memory_order_acquire) || !SteamInput()) {
         return;
     }
@@ -1098,6 +1174,7 @@ void GlyphManager::PollSteamInputLocked() {
             }
         }
     }
+#endif
 }
 
 void GlyphManager::UpdateControllerKindFromSDLLocked(SDL_Gamepad* pad) {
@@ -1204,6 +1281,10 @@ void GlyphManager::Update() {
 }
 
 std::optional<GlyphImage> GlyphManager::FetchSteamInputGlyphLocked(PromptButton btn) {
+#ifdef EOH_NO_STEAMWORKS_SDK
+    (void)btn;
+    return std::nullopt;
+#else
     if (!m_steam_input_initialized.load(std::memory_order_acquire) || !SteamInput() ||
         m_active_steam_handle == 0) {
         return std::nullopt;
@@ -1307,6 +1388,7 @@ std::optional<GlyphImage> GlyphManager::FetchSteamInputGlyphLocked(PromptButton 
     img.rgba.assign(pixels, pixels + static_cast<size_t>(w) * h * 4);
     stbi_image_free(pixels);
     return img;
+#endif
 }
 
 void GlyphManager::EnsureFreeTypeLoadedLocked() {
@@ -1322,11 +1404,22 @@ void GlyphManager::EnsureFreeTypeLoadedLocked() {
     m_ft_library = lib;
 
     const char* font_candidates[] = {
+#ifdef _WIN32
         "C:\\Windows\\Fonts\\segoeuib.ttf",
         "C:\\Windows\\Fonts\\arialbd.ttf",
         "C:\\Windows\\Fonts\\calibrib.ttf",
         "C:\\Windows\\Fonts\\consolab.ttf",
         "C:\\Windows\\Fonts\\segoeui.ttf",
+#else
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+#endif
     };
     for (const char* path : font_candidates) {
         if (std::filesystem::exists(path)) {
@@ -1761,14 +1854,52 @@ void GlyphManager::LoadOriginalAtlasSignatures(const std::filesystem::path& game
     if (m_atlases_attempted.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    std::filesystem::path cpk_path = game_dir / "data" / "sim" / "dataRegion0.cpk";
-    if (!std::filesystem::exists(cpk_path)) {
-        cpk_path = std::filesystem::current_path() / "game_data/CUSA04909/data/sim/dataRegion0.cpk";
+    // Locate dataRegion0.cpk inside ANY detected game_data/CUSA* folder (multi-region support)
+    std::filesystem::path cpk_path;
+    auto try_find_cpk_in_root = [&](const std::filesystem::path& root) -> std::filesystem::path {
+        std::error_code ec;
+        if (root.empty() || !std::filesystem::exists(root, ec)) {
+            return {};
+        }
+        // Direct match if caller passed a specific CUSA* directory
+        const auto direct = root / "data" / "sim" / "dataRegion0.cpk";
+        if (std::filesystem::exists(direct, ec)) {
+            return direct;
+        }
+        // Check known EoH regions first in deterministic order
+        for (const char* region : {"CUSA04909", "CUSA03027", "CUSA02631", "CUSA04897"}) {
+            const auto p = root / region / "data" / "sim" / "dataRegion0.cpk";
+            if (std::filesystem::exists(p, ec)) {
+                return p;
+            }
+        }
+        // Fallback: scan any CUSA* subdirectory
+        if (std::filesystem::is_directory(root, ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+                if (!entry.is_directory(ec)) {
+                    continue;
+                }
+                const std::string upper = ToUpperAscii(entry.path().filename().string());
+                if (upper.rfind("CUSA", 0) == 0) {
+                    const auto p = entry.path() / "data" / "sim" / "dataRegion0.cpk";
+                    if (std::filesystem::exists(p, ec)) {
+                        return p;
+                    }
+                }
+            }
+        }
+        return {};
+    };
+
+    cpk_path = try_find_cpk_in_root(game_dir);
+    if (cpk_path.empty()) {
+        cpk_path = try_find_cpk_in_root(std::filesystem::current_path() / "game_data");
     }
-    if (!std::filesystem::exists(cpk_path)) {
-        LOG_WARNING(Input, "[GlyphManager] dataRegion0.cpk not found; dynamic atlas hook inactive.");
+    if (cpk_path.empty() || !std::filesystem::exists(cpk_path)) {
+        LOG_WARNING(Input, "[GlyphManager] dataRegion0.cpk not found in any game_data/CUSA* folder; dynamic atlas hook inactive.");
         return;
     }
+    LOG_INFO(Input, "[GlyphManager] Using button atlas CPK: {}", cpk_path.string());
 
     std::ifstream f(cpk_path, std::ios::binary);
     if (!f.is_open()) {

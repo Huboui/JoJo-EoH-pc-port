@@ -198,7 +198,9 @@ struct GeneralSettings {
     Setting<int> console_language{1};
     Setting<int> big_picture_scale{1000};
     Setting<int> big_picture_folder_depth{2};
-    Setting<bool> redzone_patches{false};
+    Setting<bool> redzone_patches{true};
+    Setting<bool> enable_60fps{false};
+    Setting<bool> custom_textures_enabled{true};
     // return a vector of override descriptors (runtime, but tiny)
     std::vector<OverrideItem> GetOverrideableFields() const {
         return std::vector<OverrideItem>{
@@ -217,7 +219,10 @@ struct GeneralSettings {
             make_override<GeneralSettings>("trophy_notification_side",
                                            &GeneralSettings::trophy_notification_side),
             make_override<GeneralSettings>("console_language", &GeneralSettings::console_language),
-            make_override<GeneralSettings>("redzone_patches", &GeneralSettings::redzone_patches)};
+            make_override<GeneralSettings>("redzone_patches", &GeneralSettings::redzone_patches),
+            make_override<GeneralSettings>("enable_60fps", &GeneralSettings::enable_60fps),
+            make_override<GeneralSettings>("custom_textures_enabled",
+                                           &GeneralSettings::custom_textures_enabled)};
     }
 };
 
@@ -227,7 +232,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GeneralSettings, install_dirs, addon_install_
                                    trophy_popup_disabled, trophy_notification_duration, show_splash,
                                    trophy_notification_side, discord_rpc_enabled, show_fps_counter,
                                    console_language, big_picture_scale, big_picture_folder_depth,
-                                   redzone_patches)
+                                   redzone_patches, enable_60fps, custom_textures_enabled)
 
 // -------------------------------
 // Network settings
@@ -708,6 +713,8 @@ public:
     SETTING_FORWARD(m_general, BigPictureScale, big_picture_scale)
     SETTING_FORWARD(m_general, BigPictureFolderDepth, big_picture_folder_depth)
     SETTING_FORWARD_BOOL(m_general, RedZonePatchingEnabled, redzone_patches)
+    SETTING_FORWARD_BOOL(m_general, 60FpsEnabled, enable_60fps)
+    SETTING_FORWARD_BOOL(m_general, CustomTexturesEnabled, custom_textures_enabled)
 
     // Network settings
     SETTING_FORWARD_BOOL(m_network, ConnectedToNetwork, connected_to_network)
@@ -780,8 +787,8 @@ public:
     SETTING_FORWARD_BOOL(m_gpu, DirectMemoryAccessEnabled, direct_memory_access_enabled)
     SETTING_FORWARD_BOOL_READONLY(m_gpu, PatchShaders, patch_shaders)
     SETTING_FORWARD_BOOL(m_gpu, UserfaultfdTracking, userfaultfd)
-    SETTING_FORWARD_BOOL_READONLY(m_gpu, InlineFetchShader, inline_fetch_shader)
-    SETTING_FORWARD_BOOL_READONLY(m_gpu, FastShaderMath, fast_shader_math)
+    SETTING_FORWARD_BOOL(m_gpu, InlineFetchShader, inline_fetch_shader)
+    SETTING_FORWARD_BOOL(m_gpu, FastShaderMath, fast_shader_math)
     SETTING_FORWARD(m_gpu, SubmitDrawInterval, submit_draw_interval)
 
     u32 GetVblankFrequency() {

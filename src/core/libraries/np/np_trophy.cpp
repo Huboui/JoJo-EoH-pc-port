@@ -19,6 +19,7 @@
 #include "core/libraries/np/trophy_ui.h"
 #include "core/libraries/system/userservice.h"
 #include "core/memory.h"
+#include "core/recomp_launcher.h"
 
 namespace Libraries::Np::NpTrophy {
 
@@ -203,6 +204,7 @@ struct TrophyContext {
     u32 service_label;
     u32 user_id;
     bool registered = false;
+    std::string np_comm_id;
     std::filesystem::path trophy_xml_path; // resolved once at CreateContext
     std::filesystem::path xml_dir;         // .../Xml/
     std::filesystem::path xml_save_file;   // The actual file for tracking progress per-user.
@@ -211,6 +213,32 @@ struct TrophyContext {
 static Common::SlotVector<OrbisNpTrophyHandle> trophy_handles{MaxTrophyHandles};
 static Common::SlotVector<ContextKey> trophy_contexts{MaxTrophyContexts};
 static std::unordered_map<ContextKey, TrophyContext, ContextKeyHash> contexts_internal{};
+
+bool EnsureReadableTrophyXml(const std::filesystem::path& trophy_base,
+                             const std::filesystem::path& user_save_xml,
+                             const std::string& np_comm_id) {
+    const bool readable = Core::RecompLauncher::EnsureReadableTrophies(trophy_base, np_comm_id);
+    if (!readable) {
+        return false;
+    }
+
+    std::error_code ec;
+    if (!std::filesystem::exists(user_save_xml, ec) ||
+        !Core::RecompLauncher::IsReadableTrophyFile(user_save_xml)) {
+        std::filesystem::create_directories(user_save_xml.parent_path(), ec);
+        const auto tropconf = trophy_base / "Xml" / "TROPCONF.XML";
+        std::filesystem::copy_file(tropconf, user_save_xml,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            LOG_ERROR(Lib_NpTrophy, "Failed to populate readable user trophy XML {}: {}",
+                      user_save_xml.string(), ec.message());
+        } else {
+            LOG_INFO(Lib_NpTrophy, "Repaired/initialized readable user trophy XML at {}",
+                     user_save_xml.string());
+        }
+    }
+    return true;
+}
 
 // Unlock platinum when a saved game already has every base-game trophy unlocked.
 static void CheckAndUnlockPlatinum(const TrophyContext& ctx) {
@@ -306,9 +334,12 @@ static void CheckAndUnlockPlatinum(const TrophyContext& ctx) {
     }
 
     const auto platinum_icon_path = ctx.icons_dir / fmt::format("TROP{:03d}.PNG", platinum_id);
-    AddTrophyToQueue(platinum_icon_path, platinum_name, "P");
+    if (!Core::RecompLauncher::ShouldSuppressNativeToast(platinum_id)) {
+        AddTrophyToQueue(platinum_icon_path, platinum_name, "P");
+    }
     NpHandler::GetInstance().ReportTrophyUnlock(ctx.user_id, ctx.service_label, platinum_id,
                                                 timestamp);
+    Core::RecompLauncher::ReportTrophyUnlock(ctx.np_comm_id, ctx.user_id, platinum_id);
 
     LOG_INFO(Lib_NpTrophy,
              "Unlocked platinum trophy {} on startup ({}/{} base-game trophies unlocked)",
@@ -1015,6 +1046,7 @@ int PS4_SYSV_ABI sceNpTrophyRegisterContext(OrbisNpTrophyContext context,
     if (it != trophyMap.end()) {
         // If we have an NP communication ID, prepare proper trophy paths
         np_comm_id = it->second;
+        ctx.np_comm_id = np_comm_id;
 
         const auto trophy_base =
             Common::FS::GetUserPath(Common::FS::PathType::TrophyDir) / np_comm_id;
@@ -1022,6 +1054,10 @@ int PS4_SYSV_ABI sceNpTrophyRegisterContext(OrbisNpTrophyContext context,
                             (np_comm_id + ".xml");
         ctx.xml_dir = trophy_base / "Xml";
         ctx.icons_dir = trophy_base / "Icons";
+
+        // Ensure encrypted/unreadable trophy XMLs are replaced with the embedded 46-trophy list
+        // before resolving the active XML path.
+        EnsureReadableTrophyXml(trophy_base, ctx.xml_save_file, np_comm_id);
         ctx.trophy_xml_path = GetTrophyXmlPath(ctx.xml_dir, EmulatorSettings.GetConsoleLanguage());
 
         if (!std::filesystem::exists(ctx.trophy_xml_path)) {
@@ -1038,11 +1074,14 @@ int PS4_SYSV_ABI sceNpTrophyRegisterContext(OrbisNpTrophyContext context,
     LOG_INFO(Lib_NpTrophy, "Context {} registered", context);
     CheckAndUnlockPlatinum(ctx);
 
+    const auto unlocked_now = ReadUnlockedTrophies(ctx.xml_save_file);
+    Core::RecompLauncher::RegisterTrophies(ctx.np_comm_id, ctx.user_id, unlocked_now);
+
     // Sync with shadNet
     {
         const auto save_file = ctx.xml_save_file;
         NpHandler::GetInstance().SyncTrophies(
-            ctx.user_id, ctx.service_label, ReadUnlockedTrophies(save_file),
+            ctx.user_id, ctx.service_label, unlocked_now,
             [save_file](const std::vector<std::pair<s32, u64>>& merged) {
                 const u32 applied = ApplyServerTrophies(save_file, merged);
                 if (applied > 0) {
@@ -1221,12 +1260,16 @@ int PS4_SYSV_ABI sceNpTrophyUnlockTrophy(OrbisNpTrophyContext context, OrbisNpTr
     }
 
     // Queue UI notifications (only once, using the primary XML's strings).
-    AddTrophyToQueue(trophy_icon_path, trophy_name, trophy_type);
+    if (!Core::RecompLauncher::ShouldSuppressNativeToast(trophyId)) {
+        AddTrophyToQueue(trophy_icon_path, trophy_name, trophy_type);
+    }
     if (unlock_platinum) {
         std::thread plat_popup_thread{[=]() {
             std::this_thread::sleep_for(std::chrono::milliseconds(
                 (s32)EmulatorSettings.GetTrophyNotificationDuration() * 1000 + 250));
-            AddTrophyToQueue(platinum_icon_path, platinum_name, "P");
+            if (!Core::RecompLauncher::ShouldSuppressNativeToast(platinum_id)) {
+                AddTrophyToQueue(platinum_icon_path, platinum_name, "P");
+            }
         }};
         plat_popup_thread.detach();
     }
@@ -1236,8 +1279,10 @@ int PS4_SYSV_ABI sceNpTrophyUnlockTrophy(OrbisNpTrophyContext context, OrbisNpTr
     LOG_INFO(Lib_NpTrophy, "Trophy {} successfully saved.", trophyId);
     auto& np = NpHandler::GetInstance();
     np.ReportTrophyUnlock(ctx.user_id, ctx.service_label, trophyId, trophy_timestamp);
+    Core::RecompLauncher::ReportTrophyUnlock(ctx.np_comm_id, ctx.user_id, trophyId);
     if (unlock_platinum) {
         np.ReportTrophyUnlock(ctx.user_id, ctx.service_label, platinum_id, platinum_timestamp);
+        Core::RecompLauncher::ReportTrophyUnlock(ctx.np_comm_id, ctx.user_id, platinum_id);
     }
 
     return ORBIS_OK;

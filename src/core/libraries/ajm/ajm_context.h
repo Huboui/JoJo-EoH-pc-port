@@ -15,6 +15,7 @@
 #include <shared_mutex>
 #include <span>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 namespace Libraries::Ajm {
@@ -48,7 +49,8 @@ private:
     Common::SlotArray<u32, std::shared_ptr<AjmInstance>, MaxInstances, 1> instances;
 
     std::shared_mutex batches_mutex;
-    Common::SlotArray<u32, std::shared_ptr<AjmBatch>, MaxBatches, 1> batches;
+    std::unordered_map<u32, std::shared_ptr<AjmBatch>> batches;
+    u32 last_batch_id{};
 
     std::jthread worker_thread{};
     Common::MPSCQueue<std::shared_ptr<AjmBatch>> batch_queue;

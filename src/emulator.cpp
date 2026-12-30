@@ -2,14 +2,24 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <set>
-#include <unordered_set>
+#include <span>
 #include <sstream>
+#include <string_view>
+#include <unordered_set>
+#include <vector>
 #include <fmt/core.h>
+#include <fmt/format.h>
 #include <fmt/xchar.h>
 #include <hwinfo/hwinfo.h>
 
@@ -42,6 +52,7 @@
 #include "core/libraries/net/net_discovery.h"
 #include "core/libraries/network/steamworks_hle.h"
 #include "input/glyph_manager.h"
+#include "launcher/jojo_patches.h"
 #include "core/libraries/np/np_handler/np_handler.h"
 #include "core/libraries/np/np_trophy.h"
 #include "core/libraries/save_data/save_backup.h"
@@ -58,6 +69,7 @@
 #endif
 
 #ifndef _WIN32
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -70,6 +82,230 @@ extern char const* g_environment[64];
 }
 
 namespace Core {
+
+namespace {
+
+#if defined(ARCH_X86_64) || defined(__x86_64__) || defined(_M_X64)
+
+/// A file that another thread is still loading (offsets are the game's)
+struct Stream {
+    void** vtable;
+
+    u32 Size() {
+        return reinterpret_cast<u32 PS4_SYSV_ABI (*)(Stream*)>(vtable[0x38 / 8])(this);
+    }
+    s32 IsComplete() {
+        return reinterpret_cast<s32 PS4_SYSV_ABI (*)(Stream*)>(vtable[0x78 / 8])(this);
+    }
+};
+
+struct StreamReader {
+    u32 position;
+    u32 pad0;
+    const u8* data;
+    u32 available;
+    u32 pad1;
+    Stream* stream;
+    void* mutex; ///< Null when the whole file was loaded beforehand
+    volatile s32 cancelled;
+};
+static_assert(offsetof(StreamReader, stream) == 0x18);
+static_assert(offsetof(StreamReader, cancelled) == 0x28);
+
+/// Replaces the game's "is this file finished?" check. The original compared the size loaded so
+/// far first and asked whether the file was complete second. When the last part arrived between the
+/// two, it either waited forever for more data (endless "Now Loading") or took a file for finished
+/// while part of it was still unread.
+s32 PS4_SYSV_ABI IsStreamFinished(StreamReader* reader) {
+    for (;;) {
+        // In this order: once a file is complete, its size no longer changes.
+        const s32 complete = reader->stream->IsComplete();
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (reader->stream->Size() != reader->position) {
+            return 0;
+        }
+        if (complete != 0) {
+            return 1;
+        }
+        if (reader->mutex == nullptr || reader->cancelled == 1) {
+            return 0;
+        }
+        // Everything so far is read, but the file isn't complete: more data or its end will follow
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+constexpr std::array<u8, 53> StreamFinishedCode = {
+    0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x48, 0x89, 0xfb, 0x48, 0x8b, 0x7b, 0x18, 0x48,
+    0x8b, 0x07, 0xff, 0x50, 0x38, 0x3b, 0x03, 0x75, 0x15, 0x48, 0x8b, 0x7b, 0x18, 0x48,
+    0x8b, 0x07, 0xff, 0x50, 0x78, 0x89, 0xc1, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x85, 0xc9,
+    0x75, 0x02, 0x31, 0xc0, 0x48, 0x83, 0xc4, 0x08, 0x5b, 0x5d, 0xc3};
+
+/// Waits for another thread or the GPU to change a value without starving audio or other threads.
+template <typename T, typename Condition>
+void WaitForValue(const void* address, Condition&& is_ready) {
+    const auto& value = *static_cast<const volatile T*>(address);
+    const auto start = std::chrono::steady_clock::now();
+    while (!is_ready(value)) {
+        if (std::chrono::steady_clock::now() - start > std::chrono::milliseconds(1)) {
+            Common::AccurateSleep(std::chrono::microseconds(100), nullptr, false);
+            continue;
+        }
+#ifdef _WIN32
+        SwitchToThread(); // Unlike Sleep(0), also runs threads of lower priority
+#else
+        std::this_thread::yield();
+#endif
+    }
+    std::atomic_thread_fence(std::memory_order_acquire);
+}
+
+struct GpuTask {
+    GpuTask* next;
+    GpuTask* previous;
+    u8 pad[0x28];
+    u16 done;
+};
+static_assert(offsetof(GpuTask, done) == 0x38);
+
+struct GpuTaskList {
+    u8 pad[0x10];
+    GpuTask* tasks; ///< Points to itself when empty
+};
+static_assert(offsetof(GpuTaskList, tasks) == 0x10);
+
+struct DrawBuffer {
+    u64 unknown;
+    u64 begin;
+    u64 current;
+    u64 used;
+    u8 pad0[0x10];
+    u64 count;
+    u8 pad1[0x30];
+    s32 is_free;
+};
+static_assert(offsetof(DrawBuffer, count) == 0x30);
+static_assert(offsetof(DrawBuffer, is_free) == 0x68);
+
+void PS4_SYSV_ABI WaitForGpuTask(const GpuTask* task, u16 number) {
+    WaitForValue<u16>(&task->done, [number](u16 done) { return done == number; });
+}
+
+s32 PS4_SYSV_ABI WaitForFirstGpuTask(const GpuTaskList* list, u16 number) {
+    const GpuTask* first = list->tasks->next;
+    if (first == list->tasks) {
+        return 0;
+    }
+    WaitForGpuTask(first, number);
+    return 1;
+}
+
+void PS4_SYSV_ABI WaitForSkinning(const u64* done) {
+    WaitForValue<u64>(done, [](u64 value) { return value == 1; });
+}
+
+u64 PS4_SYSV_ABI ReuseDrawBuffer(DrawBuffer* buffer) {
+    WaitForValue<s32>(&buffer->is_free, [](s32 is_free) { return is_free != 0; });
+    buffer->current = buffer->begin;
+    buffer->used = 0;
+    buffer->count = 0;
+    return buffer->begin;
+}
+
+constexpr std::array<u8, 46> WaitForFirstGpuTaskCode = {
+    0x48, 0x8b, 0x57, 0x10, 0x48, 0x8b, 0x0a, 0x31, 0xc0, 0x48, 0x39, 0xd1, 0x74, 0x1f, 0x0f, 0xb7,
+    0xd6, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xb8, 0x01, 0x00, 0x00, 0x00, 0x0f, 0xb7, 0x71, 0x38, 0x39, 0xd6, 0x75, 0xf3, 0xc3};
+
+/// rbx has the task and si the number. No other register that a call may change is in use.
+constexpr std::array<u8, 16> WaitForGpuTaskCode = {0x0f, 0xb7, 0xc6, 0x0f, 0x1f, 0x44, 0x00, 0x00,
+                                                   0x0f, 0xb7, 0x4b, 0x38, 0x39, 0xc1, 0x75, 0xf8};
+
+/// rax has the address. It comes right after a call, so nothing else is in use.
+constexpr std::array<u8, 18> WaitForSkinningCode = {0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00,
+                                                    0x00, 0x00, 0x00, 0x48, 0x8b, 0x08,
+                                                    0x48, 0x83, 0xf9, 0x01, 0x75, 0xf7};
+
+constexpr std::array<u8, 31> ReuseDrawBufferCode = {
+    0x83, 0x7f, 0x68, 0x00, 0x74, 0xfa, 0x48, 0x8b, 0x47, 0x08, 0x48, 0x89, 0x47, 0x10, 0x48, 0xc7,
+    0x47, 0x18, 0x00, 0x00, 0x00, 0x00, 0x48, 0xc7, 0x47, 0x30, 0x00, 0x00, 0x00, 0x00, 0xc3};
+
+bool WriteGuestCode(u8* address, const u8* bytes, size_t size) {
+#ifdef _WIN32
+    DWORD old_protection{};
+    if (!VirtualProtect(address, size, PAGE_EXECUTE_READWRITE, &old_protection)) {
+        return false;
+    }
+    std::memcpy(address, bytes, size);
+    VirtualProtect(address, size, old_protection, &old_protection);
+    FlushInstructionCache(GetCurrentProcess(), address, size);
+#else
+    const auto page_size = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
+    const auto begin = reinterpret_cast<uintptr_t>(address) & ~(page_size - 1);
+    const auto length = reinterpret_cast<uintptr_t>(address) + size - begin;
+    if (mprotect(reinterpret_cast<void*>(begin), length, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        return false;
+    }
+    std::memcpy(address, bytes, size);
+    __builtin___clear_cache(reinterpret_cast<char*>(address),
+                            reinterpret_cast<char*>(address) + size);
+#endif
+    return true;
+}
+
+void ApplyGameFixes(u8* code, u64 size) {
+    if (code == nullptr || size == 0) {
+        return;
+    }
+    const auto apply = [&](std::string_view name, std::span<const u8> original,
+                           std::initializer_list<u8> setup, auto* function, u8 jump_or_call) {
+        const auto searcher =
+            std::boyer_moore_horspool_searcher(original.begin(), original.end());
+        u8* const end = code + size;
+        u8* const site = std::search(code, end, searcher);
+        if (site == end) {
+            LOG_WARNING(Loader, "{} fix not applied: this game version has different code", name);
+            return;
+        }
+        if (std::search(site + 1, end, searcher) != end) {
+            LOG_WARNING(Loader, "{} fix not applied: the code was found more than once", name);
+            return;
+        }
+
+        // setup; mov rax, function; jmp/call rax; nop...
+        std::vector<u8> replacement{setup};
+        const u64 target = reinterpret_cast<u64>(function);
+        replacement.insert(replacement.end(), {0x48, 0xb8});
+        for (u32 i = 0; i < sizeof(target); i++) {
+            replacement.push_back(static_cast<u8>(target >> (i * 8)));
+        }
+        replacement.insert(replacement.end(), {0xff, jump_or_call});
+        replacement.resize(original.size(), 0x90);
+        if (!WriteGuestCode(site, replacement.data(), replacement.size())) {
+            LOG_ERROR(Loader, "{} fix not applied: the code can't be changed", name);
+            return;
+        }
+        LOG_INFO(Loader, "Applied {} fix at {}", name, fmt::ptr(site));
+    };
+
+    constexpr u8 Jump = 0xe0;
+    constexpr u8 Call = 0xd0;
+    apply("file loading", StreamFinishedCode, {}, &IsStreamFinished, Jump);
+    apply("draw buffer wait", ReuseDrawBufferCode, {}, &ReuseDrawBuffer, Jump);
+    apply("first GPU task wait", WaitForFirstGpuTaskCode, {}, &WaitForFirstGpuTask, Jump);
+    // mov rdi, rbx
+    apply("GPU task wait", WaitForGpuTaskCode, {0x48, 0x89, 0xdf}, &WaitForGpuTask, Call);
+    // mov rdi, rax
+    apply("skinning wait", WaitForSkinningCode, {0x48, 0x89, 0xc7}, &WaitForSkinning, Call);
+}
+
+#else
+
+void ApplyGameFixes(u8*, u64) {}
+
+#endif
+
+} // namespace
 
 std::mutex exit_mutex{};
 
@@ -452,6 +688,11 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
     }
 
     EmulatorSettings.Load(id);
+#ifdef _WIN32
+    // The game keeps data below its stack pointer, which Windows overwrites when it handles a
+    // memory fault. Without this, about 1 in 20 starts crashed. Older versions stored it as off.
+    EmulatorSettings.SetRedZonePatchingEnabled(true);
+#endif
     {
         const auto& lcfg = Input::GlyphManager::Instance().GetConfig();
         const bool is_online = !Libraries::Network::SteamworksHLE::Instance().IsOfflineMode();
@@ -460,6 +701,21 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
         EmulatorSettings.SetFsrEnabled(lcfg.fsr_enabled);
         EmulatorSettings.SetRcasEnabled(lcfg.rcas_enabled);
         EmulatorSettings.SetPipelineCacheEnabled(lcfg.disk_pipeline_cache);
+        EmulatorSettings.Set60FpsEnabled(lcfg.enable_60fps);
+        EmulatorSettings.SetCustomTexturesEnabled(lcfg.enable_custom_textures);
+        if (lcfg.game_language == "Japanese") {
+            EmulatorSettings.SetConsoleLanguage(0);
+        } else if (lcfg.game_language == "English") {
+            EmulatorSettings.SetConsoleLanguage(1);
+        } else if (lcfg.game_language == "French") {
+            EmulatorSettings.SetConsoleLanguage(2);
+        } else if (lcfg.game_language == "Spanish") {
+            EmulatorSettings.SetConsoleLanguage(3);
+        } else if (lcfg.game_language == "German") {
+            EmulatorSettings.SetConsoleLanguage(4);
+        } else if (lcfg.game_language == "Italian") {
+            EmulatorSettings.SetConsoleLanguage(5);
+        }
         if (lcfg.display_mode == "Windowed") {
             EmulatorSettings.SetFullScreen(false);
             EmulatorSettings.SetFullScreenMode("Windowed");
@@ -490,6 +746,13 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
             EmulatorSettings.SetInternalScreenWidth(1920); EmulatorSettings.SetInternalScreenHeight(1080);
             EmulatorSettings.SetWindowWidth(1920); EmulatorSettings.SetWindowHeight(1080);
         }
+
+        JoJoPatches::PatchSettings patch_cfg;
+        patch_cfg.target_fps = (lcfg.enable_60fps && !is_online) ? 60 : 30;
+        patch_cfg.render_width = EmulatorSettings.GetInternalScreenWidth();
+        patch_cfg.render_height = EmulatorSettings.GetInternalScreenHeight();
+        patch_cfg.aspect_ratio = EmulatorSettings.GetAspectRatio();
+        JoJoPatches::Configure(patch_cfg);
     }
     // Switch to configured log
     Common::Log::Switch((!id.empty() && EmulatorSettings.IsLogSeparate()) ? id + ".log"
@@ -704,12 +967,14 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
     }
 
     // Auto-mount extracted DLC folders from game directory
-    const std::filesystem::path dlcTargetDir = std::filesystem::current_path() / "game_data" / "CUSA04909";
+    const std::filesystem::path dlcTargetDir =
+        id.empty() ? std::filesystem::path{} : (std::filesystem::current_path() / "game_data" / id);
     std::vector<std::filesystem::path> dlcScanDirs;
     if (std::filesystem::exists(game_folder)) {
         dlcScanDirs.push_back(game_folder);
     }
-    if (std::filesystem::exists(dlcTargetDir) && dlcTargetDir != game_folder) {
+    if (!dlcTargetDir.empty() && std::filesystem::exists(dlcTargetDir) &&
+        dlcTargetDir != game_folder) {
         dlcScanDirs.push_back(dlcTargetDir);
     }
     int autoDlcIdx = 0;
@@ -718,9 +983,10 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(scanDir, ec)) {
             if (!entry.is_directory()) continue;
+            const auto folderName = entry.path().filename().string();
+            if (folderName == "sce_sys" || folderName == "sce_module") continue;
             auto sfoPath = entry.path() / "sce_sys" / "param.sfo";
             if (std::filesystem::exists(sfoPath)) {
-                std::string folderName = entry.path().filename().string();
                 if (mountedDlcNames.insert(folderName).second) {
                     std::string guestMountIdx = fmt::format("/addcont{}", autoDlcIdx++);
                     std::string guestMountName = fmt::format("/addcont/{}", folderName);
@@ -751,7 +1017,21 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
     if (linker->LoadModule(guest_eboot_path) == -1) {
         LOG_CRITICAL(Loader, "Failed to load game's eboot.bin: {}", guest_eboot_path);
         Libraries::Network::SteamworksHLE::Instance().Shutdown();
-    std::quick_exit(0);
+        std::quick_exit(0);
+    }
+
+    auto* main_module = linker->GetModule(0);
+    if (main_module) {
+        const VAddr base = main_module->GetBaseAddress();
+        const auto mod_info = main_module->GetModuleInfo();
+        if (mod_info.num_segments > 0 && mod_info.segments[0].size > 0) {
+            ApplyGameFixes(reinterpret_cast<u8*>(mod_info.segments[0].address),
+                           mod_info.segments[0].size);
+        }
+        const size_t scan_size = (mod_info.num_segments > 0 && mod_info.segments[0].size > 0)
+                                     ? static_cast<size_t>(mod_info.segments[0].size)
+                                     : 0x1E20000;
+        JoJoPatches::ApplyPatches(base, scan_size);
     }
 
 #ifdef ENABLE_DISCORD_RPC
@@ -787,6 +1067,7 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
         window->WaitEvent();
     }
 
+    Libraries::Network::SteamworksHLE::Instance().Shutdown();
     std::quick_exit(0);
 }
 

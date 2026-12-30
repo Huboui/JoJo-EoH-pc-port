@@ -60,8 +60,9 @@ public:
             w->deleted = true;
             w->cv.notify_one();
         }
+        m_waiters.clear();
 
-        m_destroy_cv.wait(lock, [&] { return m_waiters.empty(); });
+        m_destroy_cv.wait(lock, [&] { return m_sleeping == 0; });
     }
 
     bool ConditionMet(const Waiter& waiter) const {
@@ -97,9 +98,10 @@ public:
         m_waiters.insert(it, &waiter);
     }
 
-    void RemoveWaiter(Waiter& waiter) {
+    // Called by a waiting thread once it runs again. Whoever woke it already took it off the list.
+    void FinishWait(Waiter& waiter) {
         m_waiters.remove(&waiter);
-        if (m_deleted && m_waiters.empty()) {
+        if (--m_sleeping == 0 && m_deleted) {
             m_destroy_cv.notify_one();
         }
     }
@@ -131,6 +133,7 @@ public:
         }
 
         AddWaiter(waiter);
+        ++m_sleeping;
 
         u32 timeout = 0;
         bool infinite = ptr_micros == nullptr;
@@ -147,7 +150,7 @@ public:
         } else {
             if (!waiter.cv.wait_for(lock, std::chrono::microseconds(timeout), wake)) {
 
-                RemoveWaiter(waiter);
+                FinishWait(waiter);
 
                 if (result)
                     *result = m_bits;
@@ -157,7 +160,7 @@ public:
             }
         }
 
-        RemoveWaiter(waiter);
+        FinishWait(waiter);
 
         if (result)
             *result = waiter.result;
@@ -189,13 +192,17 @@ public:
 
         m_bits |= bits;
 
-        for (auto it : m_waiters) {
-            Waiter* waiter = it;
+        // A woken thread leaves the list right away. If it stayed until it got to run, another Set
+        // in that gap would match it again and clear bits meant for the next wait.
+        for (auto it = m_waiters.begin(); it != m_waiters.end();) {
+            Waiter* waiter = *it;
 
             if (!ConditionMet(*waiter)) {
+                ++it;
                 continue;
             }
 
+            it = m_waiters.erase(it);
             waiter->result = m_bits;
             ApplyClear(*waiter);
 
@@ -222,12 +229,14 @@ public:
             waiter->canceled = true;
             waiter->cv.notify_one();
         }
+        m_waiters.clear();
     }
 
 private:
     std::mutex m_mutex;
 
-    std::list<Waiter*> m_waiters;
+    std::list<Waiter*> m_waiters; ///< Threads still waiting for a signal
+    u32 m_sleeping = 0;           ///< Threads inside Wait, including woken ones yet to run
     std::condition_variable m_destroy_cv;
 
     std::string m_name;

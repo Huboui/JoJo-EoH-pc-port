@@ -1,19 +1,25 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <array>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 #include <CLI/CLI.hpp>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_messagebox.h>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+#ifndef EOH_NO_STEAMWORKS_SDK
 #include "steam/steam_api.h"
+#endif
 
 #include "common/arch.h"
 #include "common/key_manager.h"
@@ -27,19 +33,143 @@
 #include "core/file_sys/fs.h"
 #include "core/ipc/ipc.h"
 #include "core/libraries/network/steamworks_hle.h"
+#include "core/recomp_launcher.h"
 #include "core/user_settings.h"
 #include "emulator.h"
 #include "imgui/big_picture/big_picture.h"
 #include "input/glyph_manager.h"
+#include "launcher/jojo_patches.h"
 
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
+#include "common/string_util.h"
 #elif defined(__APPLE__)
 #include <sys/sysctl.h>
 #endif
 
+static constexpr std::array<std::string_view, 4> kKnownEoHTitleIds = {
+    "CUSA04909", // EU
+    "CUSA03027", // US
+    "CUSA02631", // JP
+    "CUSA04897", // Asia / HK
+};
+
+static bool StartsWithCusaCaseInsensitive(std::string_view name) {
+    if (name.size() < 4) {
+        return false;
+    }
+    return std::toupper(static_cast<unsigned char>(name[0])) == 'C' &&
+           std::toupper(static_cast<unsigned char>(name[1])) == 'U' &&
+           std::toupper(static_cast<unsigned char>(name[2])) == 'S' &&
+           std::toupper(static_cast<unsigned char>(name[3])) == 'A';
+}
+
+static std::vector<std::filesystem::path> GetGameDataRoots(
+    const std::filesystem::path& effectiveExeDir) {
+    std::vector<std::filesystem::path> roots;
+    std::error_code ec;
+    const auto cwdGameData = std::filesystem::current_path(ec) / "game_data";
+    if (!ec && std::filesystem::is_directory(cwdGameData, ec)) {
+        roots.push_back(cwdGameData);
+    }
+    ec.clear();
+    const auto exeGameData = effectiveExeDir / "game_data";
+    if (std::filesystem::is_directory(exeGameData, ec)) {
+        bool sameAsFirst = false;
+        if (!roots.empty()) {
+            std::error_code eqEc;
+            sameAsFirst = std::filesystem::equivalent(roots.front(), exeGameData, eqEc);
+        }
+        if (!sameAsFirst) {
+            roots.push_back(exeGameData);
+        }
+    }
+    return roots;
+}
+
+static std::optional<std::filesystem::path> FindEoHEboot(
+    const std::filesystem::path& effectiveExeDir) {
+    const auto roots = GetGameDataRoots(effectiveExeDir);
+    std::error_code ec;
+
+    // 1. Prefer known JoJo EoH regional Title IDs
+    for (const auto& root : roots) {
+        for (const auto tid : kKnownEoHTitleIds) {
+            const auto candidate = root / tid / "eboot.bin";
+            if (std::filesystem::is_regular_file(candidate, ec)) {
+                LOG_INFO(Debug, "Detected EoH game region {} at {}", tid, candidate.string());
+                return candidate;
+            }
+            ec.clear();
+        }
+    }
+
+    // 2. Fallback: scan for any game_data/CUSA*/eboot.bin
+    for (const auto& root : roots) {
+        std::vector<std::filesystem::path> matches;
+        for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+            if (!entry.is_directory(ec)) {
+                ec.clear();
+                continue;
+            }
+            const std::string dirName = entry.path().filename().string();
+            if (!StartsWithCusaCaseInsensitive(dirName)) {
+                continue;
+            }
+            const auto candidate = entry.path() / "eboot.bin";
+            if (std::filesystem::is_regular_file(candidate, ec)) {
+                matches.push_back(candidate);
+            }
+            ec.clear();
+        }
+        if (!matches.empty()) {
+            std::sort(matches.begin(), matches.end());
+            LOG_INFO(Debug, "Detected EoH fallback CUSA* game at {}", matches.front().string());
+            return matches.front();
+        }
+    }
+
+    return std::nullopt;
+}
+
+static std::optional<int> ResolveGameLanguageId(const std::string& lang) {
+    if (lang == "Japanese") {
+        return 0;
+    }
+    if (lang == "English") {
+        return 1;
+    }
+    if (lang == "French") {
+        return 2;
+    }
+    if (lang == "Spanish") {
+        return 3;
+    }
+    if (lang == "Italian") {
+        return 5;
+    }
+    return std::nullopt;
+}
+
+static void ConfigureJoJoPatchesFromSettings(bool use_online_mode) {
+    const bool allow_60fps = EmulatorSettings.Is60FpsEnabled() && !use_online_mode;
+    JoJoPatches::PatchSettings patch_cfg;
+    patch_cfg.target_fps = allow_60fps ? 60u : 30u;
+    patch_cfg.render_width = static_cast<u32>(EmulatorSettings.GetInternalScreenWidth());
+    patch_cfg.render_height = static_cast<u32>(EmulatorSettings.GetInternalScreenHeight());
+    patch_cfg.aspect_ratio = EmulatorSettings.GetAspectRatio();
+    JoJoPatches::Configure(patch_cfg);
+    JoJoPatches::Set60FpsEnabled(allow_60fps);
+    if (use_online_mode) {
+        JoJoPatches::EnforceSessionFpsMode(30);
+    } else {
+        JoJoPatches::ClearSessionFpsOverride();
+    }
+}
+
 static void ApplyLauncherConfigToEmulator(const Input::LauncherConfigData& cfg,
-                                          bool has_launcher_config) {
+                                          bool has_launcher_config, bool use_online_mode) {
     const bool is_arm64_host = Common::IsRunningOnArm64Host();
     const bool arm_first_launch_preset = is_arm64_host && !has_launcher_config;
 
@@ -124,6 +254,17 @@ static void ApplyLauncherConfigToEmulator(const Input::LauncherConfigData& cfg,
     EmulatorSettings.SetPipelineCacheEnabled(cfg.disk_pipeline_cache);
     EmulatorSettings.SetDiscordRPCEnabled(cfg.enable_discord_rpc);
 
+    const bool want_60fps = cfg.enable_60fps && !use_online_mode;
+    if (cfg.enable_60fps && use_online_mode) {
+        LOG_INFO(Config,
+                 "[60FPS] 60 FPS mode disabled automatically in Online Mode to prevent desync.");
+    }
+    EmulatorSettings.Set60FpsEnabled(want_60fps);
+    EmulatorSettings.SetCustomTexturesEnabled(cfg.enable_custom_textures);
+    if (auto lang_id = ResolveGameLanguageId(cfg.game_language)) {
+        EmulatorSettings.SetConsoleLanguage(*lang_id);
+    }
+
 #ifdef _WIN32
     if (cfg.high_cpu_priority) {
         SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
@@ -134,6 +275,32 @@ static void ApplyLauncherConfigToEmulator(const Input::LauncherConfigData& cfg,
 int main(int argc, char* argv[]) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
+
+    std::vector<std::string> utf8_args;
+    std::vector<char*> utf8_argv;
+    const bool env_recomp_launcher =
+        (std::getenv("RECOMPLAUNCHER") != nullptr &&
+         std::string_view(std::getenv("RECOMPLAUNCHER")) == "1") ||
+        _wgetenv(L"RECOMPLAUNCHER_DATA") != nullptr || _wgetenv(L"RECOMP_DATA_DIR") != nullptr ||
+        std::getenv("RL_SESSION") != nullptr;
+    if (env_recomp_launcher) {
+        int wide_argc = 0;
+        wchar_t** wide_argv = CommandLineToArgvW(GetCommandLineW(), &wide_argc);
+        if (wide_argv) {
+            utf8_args.reserve(static_cast<size_t>(wide_argc));
+            utf8_argv.reserve(static_cast<size_t>(wide_argc) + 1);
+            for (int i = 0; i < wide_argc; ++i) {
+                utf8_args.emplace_back(Common::UTF16ToUTF8(wide_argv[i]));
+            }
+            LocalFree(wide_argv);
+            for (auto& arg : utf8_args) {
+                utf8_argv.push_back(arg.data());
+            }
+            utf8_argv.push_back(nullptr);
+            argc = wide_argc;
+            argv = utf8_argv.data();
+        }
+    }
 
     _putenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1");
     _putenv("SDL_GAMECONTROLLER_IGNORE_DEVICES=");
@@ -162,6 +329,7 @@ int main(int argc, char* argv[]) {
     std::optional<std::string> gamePath;
     std::vector<std::string> gameArgs;
     std::optional<std::filesystem::path> overrideRoot;
+    std::optional<std::filesystem::path> recompDataDir;
     std::optional<int> waitPid;
     bool waitForDebugger = false;
     bool userfaultfd = false;
@@ -204,6 +372,8 @@ int main(int argc, char* argv[]) {
     app.add_option("-f,--fullscreen", fullscreenStr, "Fullscreen mode (true|false)");
 
     app.add_option("--override-root", overrideRoot)->check(CLI::ExistingDirectory);
+    app.add_option("--recomp-data-dir", recompDataDir,
+                   "RecompLauncher managed data directory");
 
     app.add_flag("--wait-for-debugger", waitForDebugger);
     app.add_option("--wait-for-pid", waitPid);
@@ -275,8 +445,14 @@ int main(int argc, char* argv[]) {
     if (waitPid)
         Core::Debugger::WaitForPid(*waitPid);
 
+    // Detect RecompLauncher and redirect managed data paths before setting up logs or config
+    const bool recompLauncherActive = Core::RecompLauncher::Initialize(recompDataDir);
+    if (recompLauncherActive) {
+        SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "0");
+    }
+
     // Initialize main log with default config
-    Common::Log::Setup("shadps4.log");
+    Common::Log::Setup(recompLauncherActive ? "shad_log.log" : "shadps4.log");
 
     LOG_INFO(Debug, "Run: {}", fmt::join(std::span(argv, argc), " "));
 
@@ -285,26 +461,35 @@ int main(int argc, char* argv[]) {
     const std::filesystem::path effectiveExeDir =
         exeDir.empty() ? std::filesystem::current_path() : exeDir;
     const bool hasLauncherConfig =
-        std::filesystem::exists(effectiveExeDir / "launcher_config.toml") ||
-        std::filesystem::exists(std::filesystem::current_path() / "launcher_config.toml") ||
-        std::filesystem::exists(effectiveExeDir / "launcher_config.json") ||
-        std::filesystem::exists(std::filesystem::current_path() / "launcher_config.json");
+        !recompLauncherActive &&
+        (std::filesystem::exists(effectiveExeDir / "launcher_config.toml") ||
+         std::filesystem::exists(std::filesystem::current_path() / "launcher_config.toml") ||
+         std::filesystem::exists(effectiveExeDir / "launcher_config.json") ||
+         std::filesystem::exists(std::filesystem::current_path() / "launcher_config.json"));
     if (Common::IsRunningOnArm64Host()) {
         LOG_INFO(Debug, "[ARM/Prism] Windows on ARM64 host detected via IsWow64Process2");
     }
-    Input::GlyphManager::Instance().LoadLauncherConfig(effectiveExeDir, true);
+    if (!recompLauncherActive) {
+        Input::GlyphManager::Instance().LoadLauncherConfig(effectiveExeDir, true);
+    }
     const auto& launcherCfg = Input::GlyphManager::Instance().GetConfig();
 
     // Determine effective Play Mode: CLI flags override launcher_config.toml
     const bool useOnlineMode = (connectLobbyId != 0) ||
                                (onlineMode && !offlineMode) ||
-                               (!offlineMode && !onlineMode &&
+                               (!recompLauncherActive && !offlineMode && !onlineMode &&
                                 launcherCfg.play_mode == Input::PlayMode::Online);
 
     if (useOnlineMode) {
         Libraries::Network::SteamworksHLE::Instance().SetOfflineMode(false);
-#ifdef _WIN32
-        if (!std::filesystem::exists("steam_appid.txt")) {
+#ifdef EOH_NO_STEAMWORKS_SDK
+        SDL_ShowSimpleMessageBox(
+            SDL_MESSAGEBOX_ERROR, "JoJo EoH - Steamworks Unavailable",
+            "This build was compiled without the Steamworks SDK. Please launch in Offline Mode.",
+            nullptr);
+        return 1;
+#elif defined(_WIN32)
+        if (!recompLauncherActive && !std::filesystem::exists("steam_appid.txt")) {
             std::ofstream f("steam_appid.txt");
             if (f.is_open()) {
                 f << "480\n";
@@ -342,9 +527,16 @@ int main(int argc, char* argv[]) {
     KeyManager::GetInstance()->LoadFromFile();
 
     // Load configurations
+    const bool hasExistingConfig = std::filesystem::exists(
+        Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "config.json");
     EmulatorSettings.Load();
     UserSettings.Load();
-    ApplyLauncherConfigToEmulator(launcherCfg, hasLauncherConfig);
+    if (recompLauncherActive) {
+        Core::RecompLauncher::ApplyStartupSettings(hasExistingConfig);
+    } else {
+        ApplyLauncherConfigToEmulator(launcherCfg, hasLauncherConfig, useOnlineMode);
+    }
+    ConfigureJoJoPatchesFromSettings(useOnlineMode);
     // Sync emulated network link strictly with Play Mode
     EmulatorSettings.SetConnectedToNetwork(useOnlineMode);
 
@@ -367,42 +559,20 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    const std::filesystem::path defaultGamePath = std::filesystem::current_path() / "game_data/CUSA04909/eboot.bin";
     if (!gamePath.has_value()) {
         if (!gameArgs.empty()) {
             gamePath = gameArgs.front();
             gameArgs.erase(gameArgs.begin());
-        } else if (std::filesystem::exists(defaultGamePath)) {
-            gamePath = defaultGamePath.string();
+        } else if (auto detectedEboot = FindEoHEboot(effectiveExeDir)) {
+            gamePath = detectedEboot->string();
         } else {
-            auto rel_path = std::filesystem::current_path() / "game_data/CUSA04909/eboot.bin";
-            auto exe_rel_path = std::filesystem::path(argv[0]).parent_path() / "game_data/CUSA04909/eboot.bin";
-            if (std::filesystem::exists(rel_path)) {
-                gamePath = rel_path.string();
-            } else if (std::filesystem::exists(exe_rel_path)) {
-                gamePath = exe_rel_path.string();
-            } else {
-                gamePath = defaultGamePath.string();
-            }
-        }
-    }
-
-    // Auto-detect and mount extracted DLC folders from game_data/CUSA04909
-    const std::filesystem::path dlcSearchDir = std::filesystem::current_path() / "game_data/CUSA04909";
-    if (std::filesystem::exists(dlcSearchDir)) {
-        int dlcIndex = 0;
-        std::error_code ec;
-        for (const auto& entry : std::filesystem::directory_iterator(dlcSearchDir, ec)) {
-            if (!entry.is_directory()) continue;
-            auto sfoPath = entry.path() / "sce_sys" / "param.sfo";
-            if (std::filesystem::exists(sfoPath)) {
-                std::string folderName = entry.path().filename().string();
-                std::string guestMountIdx = fmt::format("/addcont{}", dlcIndex++);
-                std::string guestMountName = fmt::format("/addcont/{}", folderName);
-                mounts.push_back({entry.path(), guestMountIdx});
-                mounts.push_back({entry.path(), guestMountName});
-                LOG_INFO(Debug, "Auto-mounting DLC folder '{}' to {} and {}", folderName, guestMountIdx, guestMountName);
-            }
+            const std::filesystem::path fallbackGamePath =
+                std::filesystem::current_path() / "game_data/CUSA04909/eboot.bin";
+            LOG_WARNING(Debug,
+                        "No EoH eboot.bin found in game_data/ (checked CUSA04909, CUSA03027, "
+                        "CUSA02631, CUSA04897, and CUSA* fallback); defaulting to {}",
+                        fallbackGamePath.string());
+            gamePath = fallbackGamePath.string();
         }
     }
 
@@ -438,7 +608,17 @@ int main(int argc, char* argv[]) {
     }
 
     // ---- Resolve game path or ID ----
-    std::filesystem::path ebootPath(*gamePath);
+    std::filesystem::path ebootPath =
+        recompLauncherActive
+            ? std::filesystem::path(std::u8string(gamePath->begin(), gamePath->end()))
+            : std::filesystem::path(*gamePath);
+    {
+        std::error_code dirEc;
+        if (std::filesystem::is_directory(ebootPath, dirEc) &&
+            std::filesystem::is_regular_file(ebootPath / "eboot.bin", dirEc)) {
+            ebootPath /= "eboot.bin";
+        }
+    }
     const auto archive_component_exists = [](const std::filesystem::path& p) -> bool {
         std::filesystem::path accum;
         for (const auto& comp : p) {
@@ -451,11 +631,23 @@ int main(int argc, char* argv[]) {
     };
     if (!std::filesystem::exists(ebootPath) && !archive_component_exists(ebootPath)) {
         bool found = false;
-        for (const auto& installDir : EmulatorSettings.GetGameInstallDirs()) {
-            if (auto foundPath = Common::FS::FindGameByID(installDir, *gamePath, 0)) {
-                ebootPath = *foundPath;
+        // Check local game_data/<TitleID>/eboot.bin first (supports passing e.g. -g CUSA03027)
+        for (const auto& root : GetGameDataRoots(effectiveExeDir)) {
+            std::error_code ec;
+            const auto candidate = root / *gamePath / "eboot.bin";
+            if (std::filesystem::is_regular_file(candidate, ec)) {
+                ebootPath = candidate;
                 found = true;
                 break;
+            }
+        }
+        if (!found) {
+            for (const auto& installDir : EmulatorSettings.GetGameInstallDirs()) {
+                if (auto foundPath = Common::FS::FindGameByID(installDir, *gamePath, 0)) {
+                    ebootPath = *foundPath;
+                    found = true;
+                    break;
+                }
             }
         }
         if (!found) {
@@ -473,10 +665,37 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    // Auto-detect and mount extracted DLC folders from the active game directory
+    {
+        const std::filesystem::path activeGameDir = ebootPath.parent_path();
+        std::error_code ec;
+        if (!activeGameDir.empty() && std::filesystem::is_directory(activeGameDir, ec)) {
+            int dlcIndex = 0;
+            for (const auto& entry : std::filesystem::directory_iterator(activeGameDir, ec)) {
+                if (!entry.is_directory(ec)) {
+                    ec.clear();
+                    continue;
+                }
+                const auto sfoPath = entry.path() / "sce_sys" / "param.sfo";
+                if (std::filesystem::is_regular_file(sfoPath, ec)) {
+                    const std::string folderName = entry.path().filename().string();
+                    const std::string guestMountIdx = fmt::format("/addcont{}", dlcIndex++);
+                    const std::string guestMountName = fmt::format("/addcont/{}", folderName);
+                    mounts.push_back({entry.path(), guestMountIdx});
+                    mounts.push_back({entry.path(), guestMountName});
+                    LOG_INFO(Debug, "Auto-mounting DLC folder '{}' from {} to {} and {}",
+                             folderName, activeGameDir.string(), guestMountIdx, guestMountName);
+                }
+                ec.clear();
+            }
+        }
+    }
+
     auto* emulator = Common::Singleton<Core::Emulator>::Instance();
     emulator->executableName = argv[0];
     emulator->waitForDebuggerBeforeRun = waitForDebugger;
     emulator->Run(ebootPath, gameArgs, overrideRoot, mounts, env_vars, append_log);
+    Core::RecompLauncher::Shutdown();
 
     return 0;
 }

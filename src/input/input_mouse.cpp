@@ -31,7 +31,13 @@ bool ToggleMouseModeTo(MouseMode m) {
     if (mouse_mode == m) {
         mouse_mode = MouseMode::Off;
     } else {
+        // Default F7 mouse-to-joystick toggle to Right Stick (camera) if not explicitly configured
+        if (m == MouseMode::Joystick && mouse_joystick_binding == 0) {
+            mouse_joystick_binding = 2;
+        }
         mouse_mode = m;
+        // Drain any accumulated relative mouse delta so camera does not jump on engage
+        SDL_GetRelativeMouseState(nullptr, nullptr);
     }
     return mouse_mode == m;
 }
@@ -69,14 +75,13 @@ void EmulateJoystick(GameController* controller, u32 interval) {
     float d_x = 0, d_y = 0;
     SDL_GetRelativeMouseState(&d_x, &d_y);
 
-    float output_speed =
-        SDL_clamp(sqrt(d_x * d_x + d_y * d_y) * mouse_speed + mouse_speed_offset * 128,
-                  mouse_deadzone_offset * 128, 128.0);
-
-    float angle = atan2(d_y, d_x);
-    float a_x = cos(angle) * output_speed, a_y = sin(angle) * output_speed;
-
     if (d_x != 0 || d_y != 0) {
+        float output_speed =
+            SDL_clamp(sqrt(d_x * d_x + d_y * d_y) * mouse_speed + mouse_speed_offset * 128,
+                      mouse_deadzone_offset * 128, 128.0f);
+
+        float angle = atan2(d_y, d_x);
+        float a_x = cos(angle) * output_speed, a_y = sin(angle) * output_speed;
         controller->Axis(axis_x, GetAxis(-0x80, 0x7f, a_x), false);
         controller->Axis(axis_y, GetAxis(-0x80, 0x7f, a_y), false);
     } else {

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <chrono>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -20,6 +22,13 @@
 #include "core/libraries/libs.h"
 
 namespace Libraries::AudioOut {
+
+PortOut::~PortOut() {
+    if (output_buffer) {
+        std::free(output_buffer);
+        output_buffer = nullptr;
+    }
+}
 
 // Port table with shared_ptr - use std::shared_mutex for RW locking
 std::array<std::shared_ptr<PortOut>, ORBIS_AUDIO_OUT_NUM_PORTS> port_table{};
@@ -155,7 +164,7 @@ void AdjustVol() {
     for (int i = 0; i < ORBIS_AUDIO_OUT_NUM_PORTS; i++) {
         if (auto port = port_table[i]) {
             std::unique_lock lock{port->mutex, std::try_to_lock};
-            if (lock.owns_lock()) {
+            if (lock.owns_lock() && port->impl && !port->closing) {
                 port->impl->SetVolume(port->volume);
             }
         }
@@ -168,15 +177,14 @@ static void AudioOutputThread(std::shared_ptr<PortOut> port, const std::stop_tok
         Common::SetCurrentThreadName(thread_name.c_str());
     }
 
-    Common::AccurateTimer timer(
-        std::chrono::nanoseconds(1000000000ULL * port->buffer_frames / port->sample_rate));
+    const auto period =
+        std::chrono::nanoseconds(1000000000ULL * port->buffer_frames / port->sample_rate);
+    auto next_tick = std::chrono::steady_clock::now();
 
-    while (true) {
-        timer.Start();
-
+    while (!stop.stop_requested()) {
         {
             std::unique_lock lock{port->mutex};
-            if (!port->impl || stop.stop_requested()) {
+            if (!port->impl || port->closing || stop.stop_requested()) {
                 break;
             }
 
@@ -194,7 +202,17 @@ static void AudioOutputThread(std::shared_ptr<PortOut> port, const std::stop_tok
             break;
         }
 
-        timer.End();
+        next_tick += period;
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= next_tick) {
+            // Resync deadline after stalls (loading screens, alt-tab, hitstop, or P2P sync pauses)
+            // so we never accumulate negative timer debt and burst-flood the audio queue.
+            if (now - next_tick > period) {
+                next_tick = now;
+            }
+        } else {
+            Common::AccurateSleep(next_tick - now, nullptr, false);
+        }
     }
 
     {
@@ -339,11 +357,11 @@ s32 PS4_SYSV_ABI sceAudioOutOpen(UserService::OrbisUserServiceUserId user_id,
             throw std::bad_alloc();
         }
 
+        // Set initial volume before starting the output thread to avoid racing with Output().
+        port->impl->SetVolume(port->volume);
+
         // Start output thread - pass shared_ptr by value to keep port alive
         port->output_thread.Run([port](std::stop_token stop) { AudioOutputThread(port, stop); });
-
-        // Set initial volume
-        port->impl->SetVolume(port->volume);
 
     } catch (const std::bad_alloc&) {
         return ORBIS_AUDIO_OUT_ERROR_OUT_OF_MEMORY;
@@ -615,9 +633,7 @@ s32 PS4_SYSV_ABI sceAudioOutOutputs(OrbisAudioOutOutputParam* param, u32 num) {
     }
 
     std::vector<std::shared_ptr<PortOut>> ports;
-    std::vector<std::unique_lock<std::mutex>> locks;
     ports.reserve(num);
-    locks.reserve(num);
 
     u32 buffer_frames = 0;
 
@@ -659,32 +675,30 @@ s32 PS4_SYSV_ABI sceAudioOutOutputs(OrbisAudioOutOutputParam* param, u32 num) {
                 return ORBIS_AUDIO_OUT_ERROR_NOT_OPENED;
             }
 
-            ports.push_back(port);
-            locks.emplace_back(port->mutex);
-
-            // Check consistent buffer size
+            // Check consistent buffer size (immutable after open)
             if (i == 0) {
                 buffer_frames = port->buffer_frames;
             } else if (port->buffer_frames != buffer_frames) {
                 LOG_ERROR(Lib_AudioOut, "Invalid port size");
                 return ORBIS_AUDIO_OUT_ERROR_INVALID_SIZE;
             }
+
+            ports.push_back(std::move(port));
         }
     }
 
-    // Wait for all ports to be ready
+    // Lock each port independently to avoid AB-BA deadlocks and avoid blocking
+    // AudioOutputThread / sceAudioOutClose on other ports while waiting.
     for (u32 i = 0; i < num; i++) {
-        ports[i]->output_cv.wait(locks[i],
+        std::unique_lock lock{ports[i]->mutex};
+        ports[i]->output_cv.wait(lock,
                                  [&] { return !ports[i]->output_ready || ports[i]->closing; });
 
         if (ports[i]->closing) {
             LOG_DEBUG(Lib_AudioOut, "Port closed while waiting for drain");
             return ORBIS_AUDIO_OUT_ERROR_NOT_OPENED;
         }
-    }
 
-    // Copy data to all ports
-    for (u32 i = 0; i < num; i++) {
         if (param[i].ptr != nullptr) {
             std::memcpy(ports[i]->output_buffer, param[i].ptr, ports[i]->BufferSize());
             ports[i]->output_ready = true;
@@ -761,7 +775,9 @@ s32 PS4_SYSV_ABI sceAudioOutSetVolume(s32 handle, s32 flag, s32* vol) {
     if (flag & ORBIS_AUDIO_VOLUME_FLAG_RE_CH)
         port->volume[7] = *vol;
 
-    port->impl->SetVolume(port->volume);
+    if (port->impl && !port->closing) {
+        port->impl->SetVolume(port->volume);
+    }
 
     return ORBIS_OK;
 }

@@ -220,6 +220,20 @@ std::string ExtractProtoBytes(const std::vector<u8>& payload, size_t offset = 0)
     return std::string(reinterpret_cast<const char*>(payload.data() + offset + 4), len);
 }
 
+template <typename T>
+bool ParseProtoPayload(const std::vector<u8>& payload, T& out) {
+    if (payload.size() < 4) {
+        return !payload.empty() &&
+               out.ParseFromArray(payload.data(), static_cast<int>(payload.size()));
+    }
+    const u32 len = static_cast<u32>(payload[0]) | (static_cast<u32>(payload[1]) << 8) |
+                    (static_cast<u32>(payload[2]) << 16) | (static_cast<u32>(payload[3]) << 24);
+    if (payload.size() == static_cast<size_t>(4) + len) {
+        return len == 0 || out.ParseFromArray(payload.data() + 4, static_cast<int>(len));
+    }
+    return out.ParseFromArray(payload.data(), static_cast<int>(payload.size()));
+}
+
 void DispatchRequestComplete(const PendingRequest& pr, ShadNet::ErrorType error,
                              const std::vector<u8>& body) {
     auto ctx = NpHandler::GetInstance().GetMatching2ContextManager().Get(pr.ctx_id);
@@ -930,16 +944,28 @@ static void FillRoomDataExternalProto(shadnet::MatchingRoomDataExternal* out,
     out->set_world_id(meta.world_id != 0 ? meta.world_id : 65537);
     out->set_lobby_id(meta.ps4_lobby_id);
     out->set_room_id(meta.lobby_id);
-    out->set_max_slot(meta.max_slots >= 2 ? meta.max_slots : 2);
+    const uint32_t maxSlots = meta.max_slots >= 2 ? meta.max_slots : 4;
     const uint32_t cur = static_cast<uint32_t>(std::max<size_t>(1, meta.members.size()));
+    const uint32_t privSlots = std::min<uint32_t>(meta.private_slots, maxSlots);
+    const uint32_t pubSlots = maxSlots > privSlots ? (maxSlots - privSlots) : maxSlots;
+    out->set_max_slot(maxSlots);
     out->set_cur_members(cur);
-    out->set_public_slots(meta.max_slots >= 2 ? meta.max_slots : 2);
-    out->set_open_public_slots(meta.max_slots > cur ? (meta.max_slots - cur) : 0);
-    out->set_private_slots(0);
-    out->set_open_private_slots(0);
+    out->set_public_slots(pubSlots);
+    out->set_open_public_slots(pubSlots > cur ? (pubSlots - cur) : 0);
+    out->set_private_slots(privSlots);
+    out->set_open_private_slots(privSlots);
     out->set_flags(meta.flags);
     out->set_passwd_slot_mask(meta.passwd_slot_mask);
-    out->set_joined_slot_mask((1ULL << cur) - 1ULL);
+    uint64_t joinedMask = 0;
+    for (const auto& m : meta.members) {
+        if (m.member_id >= 1 && m.member_id <= 64) {
+            joinedMask |= (1ULL << (m.member_id - 1));
+        }
+    }
+    if (joinedMask == 0) {
+        joinedMask = (1ULL << cur) - 1ULL;
+    }
+    out->set_joined_slot_mask(joinedMask);
     out->set_owner_npid(meta.owner_online_id.empty() ? "Host" : meta.owner_online_id);
     out->set_owner_account_id(meta.owner_steam_id);
     out->set_owner_platform(1);
@@ -969,16 +995,27 @@ static void FillCreateJoinProtoFromSteam(shadnet::CreateJoinRoomResponse& detail
     rd->set_world_id(meta.world_id != 0 ? meta.world_id : 65537);
     rd->set_lobby_id(meta.ps4_lobby_id);
     rd->set_room_id(meta.lobby_id != 0 ? meta.lobby_id : 0x1000100010001ULL);
-    const uint32_t maxSlots = meta.max_slots >= 2 ? meta.max_slots : 2;
+    const uint32_t maxSlots = meta.max_slots >= 2 ? meta.max_slots : 4;
     const uint32_t curMembers = static_cast<uint32_t>(std::max<size_t>(1, meta.members.size()));
+    const uint32_t privSlots = std::min<uint32_t>(meta.private_slots, maxSlots);
+    const uint32_t pubSlots = maxSlots > privSlots ? (maxSlots - privSlots) : maxSlots;
     rd->set_max_slot(maxSlots);
-    rd->set_public_slots(maxSlots);
-    rd->set_open_public_slots(maxSlots > curMembers ? (maxSlots - curMembers) : 0);
-    rd->set_private_slots(0);
-    rd->set_open_private_slots(0);
+    rd->set_public_slots(pubSlots);
+    rd->set_open_public_slots(pubSlots > curMembers ? (pubSlots - curMembers) : 0);
+    rd->set_private_slots(privSlots);
+    rd->set_open_private_slots(privSlots);
     rd->set_flags(meta.flags);
     rd->set_passwd_slot_mask(meta.passwd_slot_mask);
-    rd->set_joined_slot_mask((1ULL << curMembers) - 1ULL);
+    uint64_t joinedMask = 0;
+    for (const auto& m : meta.members) {
+        if (m.member_id >= 1 && m.member_id <= 64) {
+            joinedMask |= (1ULL << (m.member_id - 1));
+        }
+    }
+    if (joinedMask == 0) {
+        joinedMask = (1ULL << curMembers) - 1ULL;
+    }
+    rd->set_joined_slot_mask(joinedMask);
 
     for (const auto& ba : meta.int_bins) {
         auto* out_bin = rd->add_bin_attrs_internal();
@@ -1123,17 +1160,34 @@ s32 MmSubmitRequest(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId 
     if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM ||
         req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_CREATE_JOIN_ROOM_A) {
         shadnet::CreateRoomRequest create_req;
-        if (!payload.empty()) {
-            (void)create_req.ParseFromArray(payload.data(), static_cast<int>(payload.size()));
+        if (!ParseProtoPayload(payload, create_req)) {
+            LOG_WARNING(Lib_NpMatching2, "CreateJoinRoom: failed to parse protobuf payload (size={})",
+                        payload.size());
         }
 
         Libraries::Network::SteamRoomMetadata initMeta{};
         initMeta.server_id = 1;
         initMeta.world_id = create_req.world_id() != 0 ? create_req.world_id() : 65537;
         initMeta.ps4_lobby_id = create_req.lobby_id();
-        initMeta.max_slots = static_cast<uint16_t>(create_req.max_slots() >= 2 ? create_req.max_slots() : 2);
+        initMeta.max_slots = static_cast<uint16_t>(
+            std::clamp<uint32_t>(create_req.max_slots() >= 2 ? create_req.max_slots() : 4, 2, 4));
         initMeta.flags = create_req.flags();
         initMeta.passwd_slot_mask = create_req.passwd_slot_mask();
+        uint16_t privCount = 0;
+        for (int b = 0; b < initMeta.max_slots; ++b) {
+            if (initMeta.passwd_slot_mask & (1ULL << b)) {
+                ++privCount;
+            }
+        }
+        initMeta.private_slots = privCount;
+        initMeta.public_slots = static_cast<uint16_t>(initMeta.max_slots - privCount);
+        LOG_INFO(Lib_NpMatching2,
+                 "[PC-P2P CreateJoinRoom] max_slots={} public={} private={} world={} flags={:#x} "
+                 "searchInt={} searchBin={} extBin={} intBin={}",
+                 initMeta.max_slots, initMeta.public_slots, initMeta.private_slots,
+                 initMeta.world_id, initMeta.flags, create_req.external_search_int_attrs_size(),
+                 create_req.external_search_bin_attrs_size(), create_req.external_bin_attrs_size(),
+                 create_req.internal_bin_attrs_size());
 
         for (const auto& a : create_req.external_search_int_attrs()) {
             initMeta.ext_search_ints.push_back(
@@ -1198,9 +1252,7 @@ s32 MmSubmitRequest(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId 
     if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_JOIN_ROOM ||
         req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_JOIN_ROOM_A) {
         shadnet::JoinRoomRequest join_req;
-        if (!payload.empty()) {
-            (void)join_req.ParseFromArray(payload.data(), static_cast<int>(payload.size()));
-        }
+        (void)ParseProtoPayload(payload, join_req);
         uint64_t targetLobby = join_req.room_id();
         if (targetLobby == 0 || targetLobby == 1) {
             targetLobby = steam.GetInvitedLobbyId();
@@ -1208,10 +1260,12 @@ s32 MmSubmitRequest(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId 
                 targetLobby = steam.GetCurrentLobbyId();
             }
         }
+        LOG_INFO(Lib_NpMatching2, "[PC-P2P JoinRoom] requested_room={} resolved_lobby={}",
+                 join_req.room_id(), targetLobby);
 
         steam.JoinLobbyAsync(
             targetLobby,
-            [ctx, ctx_id, req_id, req_event, request_cb, a_variant](
+            [ctx, ctx_id, req_id, req_event, request_cb, a_variant, targetLobby](
                 bool ok, const Libraries::Network::SteamRoomMetadata& room) {
                 if (!ok) {
                     PendingEvent ev{};
@@ -1228,7 +1282,12 @@ s32 MmSubmitRequest(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId 
                     return;
                 }
 
-                const uint64_t mySid = Libraries::Network::SteamworksHLE::Instance().GetMySteamId();
+                auto& steamRef = Libraries::Network::SteamworksHLE::Instance();
+                if (steamRef.GetInvitedLobbyId() == targetLobby) {
+                    steamRef.ClearInvitedLobbyId();
+                }
+
+                const uint64_t mySid = steamRef.GetMySteamId();
                 shadnet::CreateJoinRoomResponse details;
                 FillCreateJoinProtoFromSteam(details, room, mySid);
 
@@ -1272,16 +1331,25 @@ s32 MmSubmitRequest(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId 
     // 5. SearchRoom (Async SteamMatchmaking::RequestLobbyList + Invited Lobby Top Injection)
     if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_SEARCH_ROOM ||
         req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_SEARCH_ROOM_A) {
+        shadnet::SearchRoomRequest search_req;
+        (void)ParseProtoPayload(payload, search_req);
+        const uint32_t rangeStart = search_req.range_filter_start() > 0 ? search_req.range_filter_start() : 1;
+        const uint32_t rangeMax = search_req.range_filter_max() > 0 ? search_req.range_filter_max() : 20;
+
         steam.SearchLobbiesAsync(
-            [ctx, ctx_id, req_id, req_event, request_cb, a_variant](
+            [ctx, ctx_id, req_id, req_event, request_cb, a_variant, rangeStart, rangeMax](
                 const std::vector<Libraries::Network::SteamRoomMetadata>& rooms) {
                 shadnet::SearchRoomReply reply;
-                reply.set_range_start(1);
-                reply.set_range_total(static_cast<uint32_t>(rooms.size()));
-                reply.set_range_result(static_cast<uint32_t>(rooms.size()));
-                for (const auto& meta : rooms) {
-                    FillRoomDataExternalProto(reply.add_rooms(), meta);
+                const uint32_t total = static_cast<uint32_t>(rooms.size());
+                const size_t startIdx = rangeStart > 0 ? static_cast<size_t>(rangeStart - 1) : 0;
+                uint32_t added = 0;
+                for (size_t i = startIdx; i < rooms.size() && added < rangeMax; ++i) {
+                    FillRoomDataExternalProto(reply.add_rooms(), rooms[i]);
+                    ++added;
                 }
+                reply.set_range_start(added > 0 ? rangeStart : 1);
+                reply.set_range_total(total);
+                reply.set_range_result(added);
 
                 auto payload_owner = std::make_shared<CallbackPayload>();
                 void* req_data = a_variant
@@ -1309,9 +1377,7 @@ s32 MmSubmitRequest(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId 
     if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_GET_ROOM_DATA_EXTERNAL_LIST ||
         req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_GET_ROOM_DATA_EXTERNAL_LIST_A) {
         shadnet::GetRoomDataExternalListRequest req;
-        if (!payload.empty()) {
-            (void)req.ParseFromArray(payload.data(), static_cast<int>(payload.size()));
-        }
+        (void)ParseProtoPayload(payload, req);
         shadnet::GetRoomDataExternalListReply reply;
         for (int i = 0; i < req.room_ids_size(); ++i) {
             if (auto meta = steam.GetLobbyMetadataSnapshot(req.room_ids(i))) {
@@ -1339,10 +1405,77 @@ s32 MmSubmitRequest(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId 
         return ORBIS_OK;
     }
 
+    // 6b. GetRoomMemberDataExternalList
+    if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_GET_ROOM_MEMBER_DATA_EXTERNAL_LIST ||
+        req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_GET_ROOM_MEMBER_DATA_EXTERNAL_LIST_A) {
+        shadnet::GetRoomMemberDataExternalListRequest req;
+        (void)ParseProtoPayload(payload, req);
+        shadnet::GetRoomMemberDataExternalListReply reply;
+        if (auto meta = steam.GetLobbyMetadataSnapshot(req.room_id())) {
+            for (const auto& m : meta->members) {
+                auto* dst = reply.add_members();
+                dst->set_npid(m.online_id.empty() ? "Player" : m.online_id);
+                dst->set_account_id(m.steam_id);
+                dst->set_platform(1);
+                dst->set_join_date(m.join_date);
+                dst->set_role(m.is_owner ? 1 : 0);
+            }
+        }
+        auto payload_owner = std::make_shared<CallbackPayload>();
+        void* req_data =
+            a_variant ? BuildGetRoomMemberDataExternalListPayloadA(*ctx, *payload_owner, reply)
+                      : BuildGetRoomMemberDataExternalListPayload(*ctx, *payload_owner, reply);
+
+        PendingEvent ev{};
+        ev.type = PendingEvent::REQUEST_CB;
+        ev.ctx_id = ctx_id;
+        ev.context_owner = ctx;
+        ev.fire_at = std::chrono::steady_clock::now();
+        ev.req_id = req_id;
+        ev.req_event = req_event;
+        ev.error_code = ORBIS_OK;
+        ev.request_cb = request_cb.callback;
+        ev.request_cb_arg = request_cb.arg;
+        ev.request_data = req_data;
+        ev.payload_owner = std::move(payload_owner);
+        ScheduleEvent(std::move(ev));
+        return ORBIS_OK;
+    }
+
+    // 6c. GetUserInfoList
+    if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_GET_USER_INFO_LIST) {
+        shadnet::GetUserInfoListRequest req;
+        (void)ParseProtoPayload(payload, req);
+        shadnet::GetUserInfoListReply reply;
+        for (int i = 0; i < req.npids_size(); ++i) {
+            auto* u = reply.add_users();
+            u->set_npid(req.npids(i));
+            u->set_platform(1);
+        }
+        auto payload_owner = std::make_shared<CallbackPayload>();
+        void* req_data = a_variant ? BuildGetUserInfoListPayloadA(*ctx, *payload_owner, reply)
+                                   : BuildGetUserInfoListPayload(*ctx, *payload_owner, reply);
+
+        PendingEvent ev{};
+        ev.type = PendingEvent::REQUEST_CB;
+        ev.ctx_id = ctx_id;
+        ev.context_owner = ctx;
+        ev.fire_at = std::chrono::steady_clock::now();
+        ev.req_id = req_id;
+        ev.req_event = req_event;
+        ev.error_code = ORBIS_OK;
+        ev.request_cb = request_cb.callback;
+        ev.request_cb_arg = request_cb.arg;
+        ev.request_data = req_data;
+        ev.payload_owner = std::move(payload_owner);
+        ScheduleEvent(std::move(ev));
+        return ORBIS_OK;
+    }
+
     // 7. SetRoomDataExternal / SetRoomDataInternal / SetRoomMemberDataInternal
     if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_SET_ROOM_DATA_EXTERNAL) {
         shadnet::SetRoomDataExternalRequest req;
-        if (!payload.empty() && req.ParseFromArray(payload.data(), static_cast<int>(payload.size()))) {
+        if (ParseProtoPayload(payload, req)) {
             std::vector<Libraries::Network::SteamRoomIntAttr> ints;
             std::vector<Libraries::Network::SteamRoomBinAttr> sbins, ebins;
             for (const auto& a : req.search_int_attrs())
@@ -1355,17 +1488,28 @@ s32 MmSubmitRequest(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId 
         }
     } else if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_SET_ROOM_DATA_INTERNAL) {
         shadnet::SetRoomDataInternalRequest req;
-        if (!payload.empty() && req.ParseFromArray(payload.data(), static_cast<int>(payload.size()))) {
+        if (ParseProtoPayload(payload, req)) {
             std::vector<Libraries::Network::SteamRoomBinAttr> ibins;
             for (const auto& a : req.bin_attrs())
                 ibins.push_back({a.attr_id(), std::vector<uint8_t>(a.data().begin(), a.data().end())});
             std::optional<uint64_t> pw =
                 req.has_passwd_mask() ? std::optional<uint64_t>(req.passwd_slot_mask()) : std::nullopt;
             steam.UpdateRoomInternalAttributes(req.flag_filter(), req.flag_attr(), ibins, pw);
+
+            // Keep local Matching2 RoomCache synchronized
+            auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx_id);
+            const uint64_t rid = req.room_id() != 0 ? req.room_id() : ctx->room_id;
+            if (auto it = cache->rooms.find(rid); it != cache->rooms.end()) {
+                auto& rc = it->second;
+                rc.flags = (rc.flags & ~req.flag_filter()) | (req.flag_attr() & req.flag_filter());
+                if (pw.has_value()) {
+                    rc.passwd_slot_mask = *pw;
+                }
+            }
         }
     } else if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_SET_ROOM_MEMBER_DATA_INTERNAL) {
         shadnet::SetRoomMemberDataInternalRequest req;
-        if (!payload.empty() && req.ParseFromArray(payload.data(), static_cast<int>(payload.size()))) {
+        if (ParseProtoPayload(payload, req)) {
             std::vector<Libraries::Network::SteamRoomBinAttr> mbins;
             for (const auto& a : req.bin_attrs())
                 mbins.push_back({a.attr_id(), std::vector<uint8_t>(a.data().begin(), a.data().end())});
@@ -1374,7 +1518,7 @@ s32 MmSubmitRequest(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId 
         }
     } else if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_SEND_ROOM_MESSAGE) {
         shadnet::SendRoomMessageRequest req;
-        if (!payload.empty() && req.ParseFromArray(payload.data(), static_cast<int>(payload.size()))) {
+        if (ParseProtoPayload(payload, req)) {
             std::vector<uint16_t> dsts;
             for (int i = 0; i < req.dst_member_ids_size(); ++i) {
                 dsts.push_back(static_cast<uint16_t>(req.dst_member_ids(i)));
@@ -1383,8 +1527,33 @@ s32 MmSubmitRequest(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId 
                                   req.msg().data(), req.msg().size());
         }
     } else if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_LEAVE_ROOM) {
-        const uint64_t leavingId = ctx->room_id != 0 ? ctx->room_id : steam.GetCurrentLobbyId();
-        steam.LeaveLobby();
+        shadnet::LeaveRoomRequest leave_req;
+        (void)ParseProtoPayload(payload, leave_req);
+        const uint64_t currentSteamLobby = steam.GetCurrentLobbyId();
+        const uint64_t reqRoomId = leave_req.room_id();
+        const uint64_t leavingId = reqRoomId != 0 ? reqRoomId
+                                                  : (ctx->room_id != 0 ? ctx->room_id : currentSteamLobby);
+
+        // Tear down signaling handles for all old room peers before clearing RoomCache
+        if (leavingId != 0) {
+            QueueMatching2DeadForRoomPeers(*ctx, static_cast<OrbisNpMatching2RoomId>(leavingId),
+                                           ORBIS_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_MYSELF);
+        }
+
+        // Only leave the Steam lobby if we are actually leaving the room we joined in-game,
+        // NOT when the game runs a precautionary LeaveRoom while holding a pre-joined invite lobby!
+        const bool shouldLeaveSteam =
+            currentSteamLobby != 0 &&
+            (ctx->room_id == currentSteamLobby ||
+             (reqRoomId != 0 && reqRoomId == currentSteamLobby));
+        if (shouldLeaveSteam) {
+            steam.LeaveLobby();
+        } else if (currentSteamLobby != 0) {
+            LOG_INFO(Lib_NpMatching2,
+                     "[PC-P2P LeaveRoom] Preserving pre-joined Steam lobby {} (ctx.room_id={} req.room_id={})",
+                     currentSteamLobby, ctx->room_id, reqRoomId);
+        }
+
         shadnet::LeaveRoomReply reply;
         reply.set_room_id(leavingId != 0 ? leavingId : 1);
         auto payload_owner = std::make_shared<CallbackPayload>();

@@ -23,6 +23,7 @@ pub struct GeneralConfig {
     pub play_mode: PlayMode,
     pub close_launcher_on_launch: bool,
     pub enable_discord_rpc: bool,
+    pub game_language: String,
 }
 
 impl Default for GeneralConfig {
@@ -31,6 +32,7 @@ impl Default for GeneralConfig {
             play_mode: PlayMode::Offline,
             close_launcher_on_launch: true,
             enable_discord_rpc: true,
+            game_language: "System Default".to_string(),
         }
     }
 }
@@ -45,6 +47,8 @@ pub struct DisplayConfig {
     pub rcas_enabled: bool,
     pub disk_pipeline_cache: bool,
     pub high_cpu_priority: bool,
+    pub enable_60fps: bool,
+    pub enable_custom_textures: bool,
 }
 
 impl Default for DisplayConfig {
@@ -57,6 +61,8 @@ impl Default for DisplayConfig {
             rcas_enabled: false,
             disk_pipeline_cache: true,
             high_cpu_priority: true,
+            enable_60fps: false,
+            enable_custom_textures: true,
         }
     }
 }
@@ -82,6 +88,8 @@ impl Default for OptiScalerConfig {
 pub struct ControlsConfig {
     pub active_input_device: String,
     pub prompt_style: String,
+    pub enable_mouse_camera: bool,
+    pub mouse_sensitivity: f32,
     pub keybindings: BTreeMap<String, String>,
 }
 
@@ -90,6 +98,8 @@ impl Default for ControlsConfig {
         Self {
             active_input_device: "Gamepad".to_string(),
             prompt_style: "Auto".to_string(),
+            enable_mouse_camera: false,
+            mouse_sensitivity: 1.0,
             keybindings: default_keybindings(),
         }
     }
@@ -138,15 +148,36 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
 }
 
 pub fn normalize_binding_name(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
         "return" => "enter".to_string(),
         "lmb" | "mouse_left" | "mouseleft" => "leftbutton".to_string(),
         "rmb" | "mouse_right" | "mouseright" => "rightbutton".to_string(),
         "mmb" | "mouse_middle" | "mousemiddle" => "middlebutton".to_string(),
         "mouse4" | "m4" | "x1" => "sidebuttonback".to_string(),
         "mouse5" | "m5" | "x2" => "sidebuttonforward".to_string(),
+        "mwheelup" | "wheel_up" | "scrollup" => "mousewheelup".to_string(),
+        "mwheeldown" | "wheel_down" | "scrolldown" => "mousewheeldown".to_string(),
+        "kpmultiply" | "kp_multiply" | "numpad_multiply" => "kpasterisk".to_string(),
+        "kpdivide" | "kp_divide" | "numpad_divide" => "kpslash".to_string(),
+        "kpadd" | "kp_add" | "numpad_add" => "kpplus".to_string(),
+        "kpsubtract" | "kp_subtract" | "numpad_subtract" => "kpminus".to_string(),
+        "kpdecimal" | "kp_decimal" | "kpdot" | "numpad_decimal" => "kpperiod".to_string(),
+        "kp_enter" | "numpad_enter" => "kpenter".to_string(),
         "esc" => "escape".to_string(),
-        other => other.to_string(),
+        other => {
+            if let Some(d) = other.strip_prefix("numpad") {
+                if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() {
+                    return format!("kp{d}");
+                }
+            }
+            if let Some(d) = other.strip_prefix("kp_") {
+                if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() {
+                    return format!("kp{d}");
+                }
+            }
+            other.to_string()
+        }
     }
 }
 
@@ -160,6 +191,24 @@ pub fn format_keycap_badge(raw: &str) -> String {
         "sidebuttonforward" => "M5".to_string(),
         "mousewheelup" => "MWU".to_string(),
         "mousewheeldown" => "MWD".to_string(),
+        "kp0" => "KP0".to_string(),
+        "kp1" => "KP1".to_string(),
+        "kp2" => "KP2".to_string(),
+        "kp3" => "KP3".to_string(),
+        "kp4" => "KP4".to_string(),
+        "kp5" => "KP5".to_string(),
+        "kp6" => "KP6".to_string(),
+        "kp7" => "KP7".to_string(),
+        "kp8" => "KP8".to_string(),
+        "kp9" => "KP9".to_string(),
+        "kpplus" => "KP+".to_string(),
+        "kpminus" => "KP-".to_string(),
+        "kpasterisk" => "KP*".to_string(),
+        "kpslash" => "KP/".to_string(),
+        "kpperiod" => "KP.".to_string(),
+        "kpcomma" => "KP,".to_string(),
+        "kpequals" => "KP=".to_string(),
+        "kpenter" => "KP ENT".to_string(),
         "space" => "SPC".to_string(),
         "enter" => "ENT".to_string(),
         "escape" => "ESC".to_string(),
@@ -186,11 +235,79 @@ pub fn get_exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+#[cfg(target_os = "windows")]
 pub fn get_appdata_shadps4_dir() -> PathBuf {
     if let Ok(appdata) = std::env::var("APPDATA") {
         PathBuf::from(appdata).join("shadPS4")
     } else {
         get_exe_dir().join("user")
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_appdata_shadps4_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("shadPS4");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home).join(".local").join("share").join("shadPS4");
+        }
+    }
+    get_exe_dir().join("user")
+}
+
+/// Returns true if any `game_data/CUSA*/eboot.bin` (case-insensitive) exists.
+pub fn has_game_files(base_dir: &Path) -> bool {
+    let gd_dir = base_dir.join("game_data");
+    let Ok(entries) = fs::read_dir(&gd_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.to_ascii_uppercase().starts_with("CUSA") {
+            continue;
+        }
+        if path.join("eboot.bin").is_file() || path.join("EBOOT.BIN").is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Resolves the game executable next to the launcher (`EoH_Game.exe` on Windows, `./EoH_Game` on Linux).
+pub fn get_game_executable(base_dir: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let candidates = ["EoH_Game.exe", "JoJo EoH.exe"];
+    #[cfg(not(target_os = "windows"))]
+    let candidates = ["EoH_Game", "shadps4"];
+
+    for name in candidates {
+        let p = base_dir.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Opens a folder in the OS file manager (Explorer on Windows, xdg-open on Linux).
+pub fn open_folder_in_file_manager(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
     }
 }
 
@@ -247,6 +364,12 @@ impl LauncherConfig {
                     if let Some(v) = d.get("high_cpu_priority").and_then(|x| x.as_bool()) {
                         cfg.display.high_cpu_priority = v;
                     }
+                    if let Some(v) = d.get("enable_60fps").and_then(|x| x.as_bool()) {
+                        cfg.display.enable_60fps = v;
+                    }
+                    if let Some(v) = d.get("enable_custom_textures").and_then(|x| x.as_bool()) {
+                        cfg.display.enable_custom_textures = v;
+                    }
                 }
                 if let Some(o) = val.get("optiscaler") {
                     if let Some(v) = o.get("backend").and_then(|x| x.as_str()) {
@@ -262,6 +385,12 @@ impl LauncherConfig {
                     }
                     if let Some(v) = c.get("prompt_style").and_then(|x| x.as_str()) {
                         cfg.controls.prompt_style = v.to_string();
+                    }
+                    if let Some(v) = c.get("enable_mouse_camera").and_then(|x| x.as_bool()) {
+                        cfg.controls.enable_mouse_camera = v;
+                    }
+                    if let Some(v) = c.get("mouse_sensitivity").and_then(|x| x.as_f64()) {
+                        cfg.controls.mouse_sensitivity = (v as f32).clamp(0.1, 5.0);
                     }
                     if let Some(kb) = c.get("keybindings").and_then(|x| x.as_object()) {
                         for (k, v) in kb {
@@ -279,6 +408,9 @@ impl LauncherConfig {
                     }
                     if let Some(v) = g.get("enable_discord_rpc").and_then(|x| x.as_bool()) {
                         cfg.general.enable_discord_rpc = v;
+                    }
+                    if let Some(v) = g.get("game_language").and_then(|x| x.as_str()) {
+                        cfg.general.game_language = v.to_string();
                     }
                 }
                 cfg.fill_missing_bindings();
@@ -310,15 +442,15 @@ impl LauncherConfig {
         if let Ok(content) = toml::to_string_pretty(self) {
             let _ = fs::write(path, content);
         }
-        self.save_input_ini();
+        self.save_input_ini(base_dir);
     }
 
-    pub fn save_input_ini(&self) {
+    pub fn save_input_ini(&self, base_dir: &Path) {
         let input_dir = get_appdata_shadps4_dir().join("input_config");
         let _ = fs::create_dir_all(&input_dir);
         let mut s = String::from(
-            "# JoJo's Bizarre Adventure: Eyes of Heaven (CUSA04909) Input Configuration\n\
-             # Generated automatically by EoH_Launcher.exe\n\n",
+            "# JoJo's Bizarre Adventure: Eyes of Heaven (Multi-Region) Input Configuration\n\
+             # Generated automatically by EoH_Launcher\n\n",
         );
         for (btn, key) in &self.controls.keybindings {
             let norm = normalize_binding_name(key);
@@ -327,6 +459,14 @@ impl LauncherConfig {
             } else {
                 s.push_str(&format!("{btn} = {norm}\n"));
             }
+        }
+        if self.controls.enable_mouse_camera {
+            let sens = self.controls.mouse_sensitivity.clamp(0.1, 5.0);
+            s.push_str(&format!(
+                "\n# Mouse Camera (Mouse -> Right Stick)\n\
+                 mouse_to_joystick = right\n\
+                 mouse_movement_params = 0.35, {sens:.2}, 0.125\n"
+            ));
         }
         s.push_str(
             "\n# Standard Controller mappings\n\
@@ -339,8 +479,32 @@ impl LauncherConfig {
              analog_deadzone = leftjoystick, 5, 127\n\
              analog_deadzone = rightjoystick, 5, 127\n",
         );
-        let _ = fs::write(input_dir.join("CUSA04909.ini"), &s);
-        let _ = fs::write(input_dir.join("default.ini"), &s);
+
+        let mut targets: Vec<String> = vec![
+            "CUSA04909.ini".to_string(),
+            "CUSA03027.ini".to_string(),
+            "CUSA02631.ini".to_string(),
+            "CUSA04897.ini".to_string(),
+            "default.ini".to_string(),
+        ];
+        if let Ok(entries) = fs::read_dir(base_dir.join("game_data")) {
+            for entry in entries.flatten() {
+                if entry.path().is_dir() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        let upper = name.to_ascii_uppercase();
+                        if upper.starts_with("CUSA") && upper.len() >= 9 {
+                            let ini_name = format!("{upper}.ini");
+                            if !targets.contains(&ini_name) {
+                                targets.push(ini_name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for name in targets {
+            let _ = fs::write(input_dir.join(name), &s);
+        }
     }
 
     pub fn update_optiscaler_ini(&self, base_dir: &Path, is_arm_or_adreno: bool) {

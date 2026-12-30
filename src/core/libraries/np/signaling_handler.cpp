@@ -17,6 +17,7 @@
 #include "common/singleton.h"
 #include "core/libraries/net/net.h"
 #include "core/libraries/net/net_util.h"
+#include "core/libraries/network/steamworks_hle.h"
 #include "core/libraries/np/np_error.h"
 #include "core/libraries/np/np_handler/np_handler.h"
 #include "core/libraries/np/np_matching2/np_matching2_internal.h"
@@ -45,6 +46,20 @@ std::string PacketOnlineIdString(const u8* online_id);
 
 std::string OnlineIdString(const OrbisNpOnlineId& online_id) {
     return NpSignaling::OnlineIdToString(online_id);
+}
+
+bool IsVirtualIpv4(u32 addr_nbo) {
+    // 10.0.0.0/24 in network byte order on little-endian hosts (10.0.0.x -> 0xXX00000A)
+    return (addr_nbo & 0x00FFFFFFu) == 0x0000000Au;
+}
+
+u32 SafeMappedAddrForPeer(u32 peer_addr_nbo) {
+    auto& steam = Libraries::Network::SteamworksHLE::Instance();
+    if (steam.IsActive() || IsVirtualIpv4(peer_addr_nbo)) {
+        return steam.GetLocalVirtualIp();
+    }
+    auto* netinfo = Common::Singleton<NetUtil::NetUtilInternal>::Instance();
+    return netinfo->GetExternalIp();
 }
 
 bool ShouldConnectToPeer(const NpMatching2::RoomCache& room,
@@ -301,7 +316,14 @@ u32 AverageRtt(const NpSignaling::PeerTransport& transport) {
             ++count;
         }
     }
-    return count == 0 ? 0 : static_cast<u32>(total / count);
+    if (count > 0) {
+        return static_cast<u32>(total / count);
+    }
+    auto& steam = Libraries::Network::SteamworksHLE::Instance();
+    if (steam.IsActive() && IsVirtualIpv4(transport.addr)) {
+        return steam.GetPeerPingUsByIp(transport.addr);
+    }
+    return 0;
 }
 
 s32 StatusFromState(NpSignaling::ConnState state) {
@@ -435,6 +457,16 @@ s32 EnsureTransportLocked(const OrbisNpOnlineId& local_online_id,
         if (transport.state == NpSignaling::ConnState::Inactive) {
             SetTransportStateLocked(transport, NpSignaling::ConnState::SendingOffer);
             transport.is_initiator = true;
+            transport.peer_activated = false;
+            transport.peer_established = false;
+            transport.transport_established_fired = false;
+            transport.last_handshake_send_us = 0;
+            transport.last_echo_ping_us = 0;
+            transport.last_peer_rx_us = 0;
+            transport.probe_sample_write_index = 0;
+            for (s32& sample : transport.probe_rtt_samples) {
+                sample = -1;
+            }
         }
     }
     return transport_id;
@@ -474,8 +506,7 @@ NpSignaling::SignalingHandshake MakeHandshakeLocked(const NpSignaling::PeerTrans
     pkt.from_conn_id = static_cast<u32>(transport.transport_id);
     std::memcpy(pkt.online_id_from, transport.local_online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
     std::memcpy(pkt.online_id_to, transport.online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
-    auto* netinfo = Common::Singleton<NetUtil::NetUtilInternal>::Instance();
-    pkt.mapped_addr = netinfo->GetExternalIp();
+    pkt.mapped_addr = SafeMappedAddrForPeer(transport.addr);
     pkt.mapped_port = 0;
     return pkt;
 }
@@ -507,8 +538,7 @@ NpSignaling::SignalingControl MakeControlLocked(const NpSignaling::ConnectionInf
         std::memcpy(pkt.online_id_from, transport->local_online_id.data,
                     ORBIS_NP_ONLINEID_MAX_LENGTH);
         std::memcpy(pkt.online_id_to, transport->online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
-        auto* netinfo = Common::Singleton<NetUtil::NetUtilInternal>::Instance();
-        pkt.mapped_addr = netinfo->GetExternalIp();
+        pkt.mapped_addr = SafeMappedAddrForPeer(transport->addr);
         pkt.mapped_port = 0;
         return pkt;
     }
@@ -523,8 +553,7 @@ NpSignaling::SignalingControl MakeControlLocked(const NpSignaling::PeerTransport
     pkt.from_conn_id = static_cast<u32>(transport.transport_id);
     std::memcpy(pkt.online_id_from, transport.local_online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
     std::memcpy(pkt.online_id_to, transport.online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
-    auto* netinfo = Common::Singleton<NetUtil::NetUtilInternal>::Instance();
-    pkt.mapped_addr = netinfo->GetExternalIp();
+    pkt.mapped_addr = SafeMappedAddrForPeer(transport.addr);
     pkt.mapped_port = 0;
     return pkt;
 }
@@ -889,7 +918,8 @@ void HandleHandshakePacket(u32 from_addr, u16 from_port,
             }
             auto& transport =
                 NpHandler::GetInstance().GetSignalingState().peer_transports[transport_id];
-            transport.addr = pkt.mapped_addr != 0 ? pkt.mapped_addr : from_addr;
+            const bool is_virtual = IsVirtualIpv4(from_addr);
+            transport.addr = (!is_virtual && pkt.mapped_addr != 0) ? pkt.mapped_addr : from_addr;
             transport.port = from_port;
             transport.peer_activated = true;
             if (transport.state != NpSignaling::ConnState::Established) {
@@ -904,7 +934,8 @@ void HandleHandshakePacket(u32 from_addr, u16 from_port,
             auto& transport =
                 NpHandler::GetInstance().GetSignalingState().peer_transports[transport_id];
             transport.peer_activated = true;
-            transport.addr = pkt.mapped_addr != 0 ? pkt.mapped_addr : from_addr;
+            const bool is_virtual = IsVirtualIpv4(from_addr);
+            transport.addr = (!is_virtual && pkt.mapped_addr != 0) ? pkt.mapped_addr : from_addr;
             transport.port = from_port;
             if (transport.state == NpSignaling::ConnState::SendingOffer ||
                 transport.state == NpSignaling::ConnState::WaitAccept ||
@@ -998,9 +1029,11 @@ void HandleControlPacket(u32 from_addr, u16 from_port, const NpSignaling::Signal
                                                ORBIS_NP_ONLINEID_MAX_LENGTH));
             }
             if (transport_id == 0) {
+                const bool is_virtual_from = IsVirtualIpv4(from_addr);
                 transport_id = EnsureTransportLocked(
                     local_online_id, peer_online_id, peer_npid,
-                    pkt.mapped_addr != 0 ? pkt.mapped_addr : from_addr, from_port);
+                    (!is_virtual_from && pkt.mapped_addr != 0) ? pkt.mapped_addr : from_addr,
+                    from_port);
                 if (transport_id < 0) {
                     return;
                 }
@@ -1008,7 +1041,8 @@ void HandleControlPacket(u32 from_addr, u16 from_port, const NpSignaling::Signal
             auto& transport =
                 NpHandler::GetInstance().GetSignalingState().peer_transports[transport_id];
             transport.peer_activated = true;
-            transport.addr = pkt.mapped_addr != 0 ? pkt.mapped_addr : from_addr;
+            const bool is_virtual = IsVirtualIpv4(from_addr);
+            transport.addr = (!is_virtual && pkt.mapped_addr != 0) ? pkt.mapped_addr : from_addr;
             transport.port = from_port;
             if (transport.state == NpSignaling::ConnState::Inactive) {
                 SetTransportStateLocked(transport, NpSignaling::ConnState::WaitOffer);
@@ -1061,7 +1095,7 @@ void HandleControlPacket(u32 from_addr, u16 from_port, const NpSignaling::Signal
             auto& transport =
                 NpHandler::GetInstance().GetSignalingState().peer_transports[transport_id];
             transport.peer_activated = true;
-            if (pkt.mapped_addr != 0) {
+            if (!IsVirtualIpv4(from_addr) && pkt.mapped_addr != 0) {
                 transport.addr = pkt.mapped_addr;
             }
             const s32 conn_id = FindConnectionByOnlineIdLocked(from_id);
@@ -1645,10 +1679,24 @@ void StopMatching2(NpMatching2::ContextObject& ctx, NpMatching2::OrbisNpMatching
         if (room_it != cache->rooms.end()) {
             for (const auto& [member_id, member] : room_it->second.members) {
                 const auto peer_it = cache->peers.find(member_id);
-                if (peer_it != cache->peers.end() && peer_it->second.conn_id != 0) {
-                    transports.push_back(peer_it->second.conn_id);
+                if (peer_it != cache->peers.end()) {
+                    if (peer_it->second.conn_id != 0) {
+                        transports.push_back(peer_it->second.conn_id);
+                    }
+                    cache->peers.erase(peer_it);
                 }
             }
+        }
+        // If this was the only/last room, purge any remaining orphaned peer entries
+        if (cache->rooms.size() <= 1) {
+            for (const auto& [member_id, peer] : cache->peers) {
+                if (peer.conn_id != 0 &&
+                    std::find(transports.begin(), transports.end(), peer.conn_id) ==
+                        transports.end()) {
+                    transports.push_back(peer.conn_id);
+                }
+            }
+            cache->peers.clear();
         }
     }
 
@@ -1660,6 +1708,11 @@ void StopMatching2(NpMatching2::ContextObject& ctx, NpMatching2::OrbisNpMatching
         }
         if (close_transport) {
             CloseTransportAndDispatchDead(transport_id, error_code, error_code);
+            // Ensure even already-Inactive transports are evicted so rejoin starts clean
+            NpSignaling::SignalingMutexGuard lock;
+            if (!HasSig1ConnectionForTransportLocked(transport_id)) {
+                NpHandler::GetInstance().GetSignalingState().peer_transports.erase(transport_id);
+            }
         }
     }
 }

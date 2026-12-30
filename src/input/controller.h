@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -123,6 +124,7 @@ private:
     std::optional<Colour> override_colour{};
 
     State m_state;
+    bool m_hw_driving = false;
 
     std::mutex m_state_mutex;
     RingBufferQueue<State> m_states_queue;
@@ -130,6 +132,7 @@ private:
 
 class GameControllers {
     std::array<std::unique_ptr<GameController>, 5> controllers;
+    std::atomic<bool> m_open_queued{false};
 
 public:
     GameControllers() {

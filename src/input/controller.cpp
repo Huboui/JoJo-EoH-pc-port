@@ -18,6 +18,11 @@
 #include "input/controller.h"
 #include "input/glyph_manager.h"
 
+namespace {
+std::mutex s_sdl_pads_mutex;
+std::array<SDL_Gamepad*, 4> s_sdl_pads{nullptr, nullptr, nullptr, nullptr};
+} // namespace
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -30,19 +35,28 @@
 
 typedef DWORD(WINAPI* PFN_XInputGetState)(DWORD dwUserIndex, XINPUT_STATE* pState);
 static PFN_XInputGetState s_pfnXInputGetState = nullptr;
-static bool s_xinput_initialized = false;
+static std::once_flag s_xinput_once;
 
 static void InitXInput() {
-    if (s_xinput_initialized) {
-        return;
-    }
-    s_xinput_initialized = true;
-    HMODULE h = LoadLibraryA("xinput1_4.dll");
-    if (!h) h = LoadLibraryA("xinput1_3.dll");
-    if (!h) h = LoadLibraryA("xinput9_1_0.dll");
-    if (h) {
-        s_pfnXInputGetState = reinterpret_cast<PFN_XInputGetState>(GetProcAddress(h, "XInputGetState"));
-    }
+    std::call_once(s_xinput_once, []() {
+        const char* loaded_dll = nullptr;
+        HMODULE h = LoadLibraryA("xinput1_4.dll");
+        if (h) {
+            loaded_dll = "xinput1_4.dll";
+        } else if ((h = LoadLibraryA("xinput1_3.dll")) != nullptr) {
+            loaded_dll = "xinput1_3.dll";
+        } else if ((h = LoadLibraryA("xinput9_1_0.dll")) != nullptr) {
+            loaded_dll = "xinput9_1_0.dll";
+        }
+        if (h) {
+            s_pfnXInputGetState =
+                reinterpret_cast<PFN_XInputGetState>(GetProcAddress(h, "XInputGetState"));
+            LOG_INFO(Input, "[ControllerDirect] Loaded {} (XInputGetState={})", loaded_dll,
+                     s_pfnXInputGetState != nullptr);
+        } else {
+            LOG_WARNING(Input, "[ControllerDirect] Failed to load any XInput DLL");
+        }
+    });
 }
 #endif
 
@@ -151,30 +165,50 @@ void GameController::UpdateAcceleration(const float acceleration[3]) {
 }
 
 void GameController::PollDirectHardware() {
-    std::lock_guard lock{m_state_mutex};
-    if (Input::GlyphManager::Instance().GetActiveDevice() == Input::ActivePromptDevice::KeyboardMouse) {
-        return;
-    }
-
 #ifdef _WIN32
     InitXInput();
 #endif
+
+    const int xslot = (user_id >= 1000 && user_id < 1004) ? (user_id - 1000) : 0;
+    const bool is_primary_player = (xslot == 0);
 
     bool have_input = false;
     u32 buttons = 0;
     s32 lx = 128, ly = 128, rx = 128, ry = 128;
     s32 l2_val = 0, r2_val = 0;
     bool is_touchpad = false;
+    bool strong_input = false;
+
+    constexpr int kStickDeadzone = 5500;
+    constexpr int kStrongStickThreshold = 16000;
+    int best_l_mag2 = 0;
+    int best_r_mag2 = 0;
+
+    auto map_stick_x = [](int val) -> s32 {
+        int v = static_cast<int>(std::round(((float)val + 32768.0f) * 255.0f / 65535.0f));
+        return std::clamp(v, 0, 255);
+    };
+    auto map_stick_y_xinput = [](int val) -> s32 {
+        int v = static_cast<int>(std::round((32767.0f - (float)val) * 255.0f / 65535.0f));
+        return std::clamp(v, 0, 255);
+    };
+    auto map_stick_y_sdl = [](int val) -> s32 {
+        int v = static_cast<int>(std::round(((float)val + 32768.0f) * 255.0f / 65535.0f));
+        return std::clamp(v, 0, 255);
+    };
 
 #ifdef _WIN32
     if (s_pfnXInputGetState) {
-        int xslot = (user_id >= 1000 && user_id < 1004) ? (user_id - 1000) : 0;
-        XINPUT_STATE xstate;
-        DWORD ret = s_pfnXInputGetState(xslot, &xstate);
-        if (ret != ERROR_SUCCESS && xslot != 0) {
-            ret = s_pfnXInputGetState(0, &xstate);
-        }
-        if (ret == ERROR_SUCCESS) {
+        // For Player 1, scan all 4 XInput slots (0..3) and merge active input.
+        // Steam Input / Steam Virtual Gamepad frequently places the live Xbox controller
+        // on XInput slot 1..3 while slot 0 is empty or muted.
+        const int slot_begin = is_primary_player ? 0 : xslot;
+        const int slot_end = is_primary_player ? 4 : (xslot + 1);
+        for (int s = slot_begin; s < slot_end; ++s) {
+            XINPUT_STATE xstate{};
+            if (s_pfnXInputGetState(static_cast<DWORD>(s), &xstate) != ERROR_SUCCESS) {
+                continue;
+            }
             have_input = true;
             const WORD w = xstate.Gamepad.wButtons;
             if (w & XINPUT_GAMEPAD_DPAD_UP) buttons |= std::to_underlying(OrbisPadButtonDataOffset::Up);
@@ -199,51 +233,85 @@ void GameController::PollDirectHardware() {
                 is_touchpad = true;
             }
 
-            l2_val = xstate.Gamepad.bLeftTrigger;
-            r2_val = xstate.Gamepad.bRightTrigger;
-            if (l2_val > 30) buttons |= std::to_underlying(OrbisPadButtonDataOffset::L2);
-            if (r2_val > 30) buttons |= std::to_underlying(OrbisPadButtonDataOffset::R2);
+            const s32 slot_l2 = xstate.Gamepad.bLeftTrigger;
+            const s32 slot_r2 = xstate.Gamepad.bRightTrigger;
+            if (slot_l2 > 30) buttons |= std::to_underlying(OrbisPadButtonDataOffset::L2);
+            if (slot_r2 > 30) buttons |= std::to_underlying(OrbisPadButtonDataOffset::R2);
+            l2_val = std::max(l2_val, slot_l2);
+            r2_val = std::max(r2_val, slot_r2);
 
-            lx = std::clamp(static_cast<int>(std::round(((float)xstate.Gamepad.sThumbLX + 32768.0f) * 255.0f / 65535.0f)), 0, 255);
-            ly = std::clamp(static_cast<int>(std::round((32767.0f - (float)xstate.Gamepad.sThumbLY) * 255.0f / 65535.0f)), 0, 255);
+            const int slx = xstate.Gamepad.sThumbLX;
+            const int sly = xstate.Gamepad.sThumbLY;
+            if (std::abs(slx) > kStickDeadzone || std::abs(sly) > kStickDeadzone) {
+                const int mag2 = (slx / 64) * (slx / 64) + (sly / 64) * (sly / 64);
+                if (mag2 > best_l_mag2) {
+                    best_l_mag2 = mag2;
+                    lx = map_stick_x(slx);
+                    ly = map_stick_y_xinput(sly);
+                }
+                if (std::abs(slx) > kStrongStickThreshold || std::abs(sly) > kStrongStickThreshold) {
+                    strong_input = true;
+                }
+            }
 
-            rx = std::clamp(static_cast<int>(std::round(((float)xstate.Gamepad.sThumbRX + 32768.0f) * 255.0f / 65535.0f)), 0, 255);
-            ry = std::clamp(static_cast<int>(std::round((32767.0f - (float)xstate.Gamepad.sThumbRY) * 255.0f / 65535.0f)), 0, 255);
+            const int srx = xstate.Gamepad.sThumbRX;
+            const int sry = xstate.Gamepad.sThumbRY;
+            if (std::abs(srx) > kStickDeadzone || std::abs(sry) > kStickDeadzone) {
+                const int mag2 = (srx / 64) * (srx / 64) + (sry / 64) * (sry / 64);
+                if (mag2 > best_r_mag2) {
+                    best_r_mag2 = mag2;
+                    rx = map_stick_x(srx);
+                    ry = map_stick_y_xinput(sry);
+                }
+                if (std::abs(srx) > kStrongStickThreshold || std::abs(sry) > kStrongStickThreshold) {
+                    strong_input = true;
+                }
+            }
         }
     }
 #endif
 
-    if (m_sdl_gamepad) {
-        SDL_UpdateGamepads();
-        if (SDL_GamepadConnected(m_sdl_gamepad)) {
+    // Read cached SDL3 gamepad state safely WITHOUT calling SDL_UpdateGamepads() on the
+    // guest thread (WindowSDL::WaitEvent pumps SDL events/gamepads on the main thread).
+    // For Player 1, poll all connected SDL slots (0..3) so a Steam Virtual Gamepad opened
+    // in slot 1..3 alongside a muted physical controller in slot 0 still drives Player 1.
+    {
+        std::lock_guard sdl_lock{s_sdl_pads_mutex};
+        const int sdl_begin = is_primary_player ? 0 : xslot;
+        const int sdl_end = is_primary_player ? 4 : (xslot + 1);
+        for (int s = sdl_begin; s < sdl_end; ++s) {
+            SDL_Gamepad* pad = s_sdl_pads[s];
+            if (!pad || !SDL_GamepadConnected(pad)) {
+                continue;
+            }
             have_input = true;
             u32 sdl_buttons = 0;
-            if (SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Up);
-            if (SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Down);
-            if (SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Left);
-            if (SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Right);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Up);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Down);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Left);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Right);
 
-            if (SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_SOUTH)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Cross);
-            if (SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_EAST)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Circle);
-            if (SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_WEST)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Square);
-            if (SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_NORTH)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Triangle);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Cross);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Circle);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Square);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_NORTH)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Triangle);
 
-            if (SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::L1);
-            if (SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::R1);
-            if (SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_LEFT_STICK)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::L3);
-            if (SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::R3);
-            if (SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_START)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Options);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::L1);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::R1);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::L3);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::R3);
+            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_START)) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::Options);
 
-            const bool sdl_touchpad = SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_TOUCHPAD);
-            const bool sdl_back = SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_BACK);
-            const bool sdl_misc1 = SDL_GetGamepadButton(m_sdl_gamepad, SDL_GAMEPAD_BUTTON_MISC1);
+            const bool sdl_touchpad = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_TOUCHPAD);
+            const bool sdl_back = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK);
+            const bool sdl_misc1 = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC1);
             if (sdl_touchpad || sdl_back || sdl_misc1) {
                 sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::TouchPad);
                 is_touchpad = true;
             }
 
-            const Sint16 sdl_l2_raw = SDL_GetGamepadAxis(m_sdl_gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
-            const Sint16 sdl_r2_raw = SDL_GetGamepadAxis(m_sdl_gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+            const Sint16 sdl_l2_raw = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+            const Sint16 sdl_r2_raw = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
             if (sdl_l2_raw > 8000) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::L2);
             if (sdl_r2_raw > 8000) sdl_buttons |= std::to_underlying(OrbisPadButtonDataOffset::R2);
 
@@ -256,28 +324,64 @@ void GameController::PollDirectHardware() {
             l2_val = std::max(l2_val, map_trigger(sdl_l2_raw));
             r2_val = std::max(r2_val, map_trigger(sdl_r2_raw));
 
-            auto map_stick = [](Sint16 val) -> s32 {
-                int v = static_cast<int>(std::round(((float)val + 32768.0f) * 255.0f / 65535.0f));
-                return std::clamp(v, 0, 255);
-            };
-            const Sint16 sdl_lx = SDL_GetGamepadAxis(m_sdl_gamepad, SDL_GAMEPAD_AXIS_LEFTX);
-            const Sint16 sdl_ly = SDL_GetGamepadAxis(m_sdl_gamepad, SDL_GAMEPAD_AXIS_LEFTY);
-            const Sint16 sdl_rx = SDL_GetGamepadAxis(m_sdl_gamepad, SDL_GAMEPAD_AXIS_RIGHTX);
-            const Sint16 sdl_ry = SDL_GetGamepadAxis(m_sdl_gamepad, SDL_GAMEPAD_AXIS_RIGHTY);
+            const int sdl_lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+            const int sdl_ly = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+            const int sdl_rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
+            const int sdl_ry = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
 
-            if (std::abs((int)sdl_lx) > 4000 || std::abs((int)sdl_ly) > 4000) {
-                lx = map_stick(sdl_lx);
-                ly = map_stick(sdl_ly);
+            if (std::abs(sdl_lx) > kStickDeadzone || std::abs(sdl_ly) > kStickDeadzone) {
+                const int mag2 = (sdl_lx / 64) * (sdl_lx / 64) + (sdl_ly / 64) * (sdl_ly / 64);
+                if (mag2 > best_l_mag2) {
+                    best_l_mag2 = mag2;
+                    lx = map_stick_x(sdl_lx);
+                    ly = map_stick_y_sdl(sdl_ly);
+                }
+                if (std::abs(sdl_lx) > kStrongStickThreshold || std::abs(sdl_ly) > kStrongStickThreshold) {
+                    strong_input = true;
+                }
             }
-            if (std::abs((int)sdl_rx) > 4000 || std::abs((int)sdl_ry) > 4000) {
-                rx = map_stick(sdl_rx);
-                ry = map_stick(sdl_ry);
+            if (std::abs(sdl_rx) > kStickDeadzone || std::abs(sdl_ry) > kStickDeadzone) {
+                const int mag2 = (sdl_rx / 64) * (sdl_rx / 64) + (sdl_ry / 64) * (sdl_ry / 64);
+                if (mag2 > best_r_mag2) {
+                    best_r_mag2 = mag2;
+                    rx = map_stick_x(sdl_rx);
+                    ry = map_stick_y_sdl(sdl_ry);
+                }
+                if (std::abs(sdl_rx) > kStrongStickThreshold || std::abs(sdl_ry) > kStrongStickThreshold) {
+                    strong_input = true;
+                }
             }
         }
     }
 
     if (!have_input) {
         return;
+    }
+
+    const bool hw_has_activity = (buttons != 0) || (l2_val > 30) || (r2_val > 30) ||
+                                 (lx != 128) || (ly != 128) || (rx != 128) || (ry != 128) ||
+                                 is_touchpad;
+
+    if (buttons != 0 || l2_val > 30 || r2_val > 30 || is_touchpad || strong_input) {
+        Input::GlyphManager::Instance().NotifyControllerInput(true);
+    }
+
+    std::lock_guard lock{m_state_mutex};
+    m_state.connected = true;
+    if (m_state.connected_count == 0) {
+        m_state.connected_count = 1;
+    }
+
+    // Only write hardware state when the controller has active input, OR once when
+    // transitioning from active -> neutral. Leaving m_state untouched while hardware
+    // is idle prevents wiping out Keyboard & Mouse or SDL event-driven input!
+    if (!hw_has_activity) {
+        if (!m_hw_driving) {
+            return;
+        }
+        m_hw_driving = false;
+    } else {
+        m_hw_driving = true;
     }
 
     m_state.buttonsState = static_cast<OrbisPadButtonDataOffset>(buttons);
@@ -293,11 +397,6 @@ void GameController::PollDirectHardware() {
         m_state.touchpad[0].ID = 1;
         m_state.touchpad[0].x = 960;
         m_state.touchpad[0].y = 471;
-    }
-
-    m_state.connected = true;
-    if (m_state.connected_count == 0) {
-        m_state.connected_count = 1;
     }
 
     const u64 timestamp = Libraries::Kernel::sceKernelGetProcessTime();
@@ -370,6 +469,7 @@ void GameController::DisconnectController() {
     std::lock_guard lock{m_state_mutex};
     m_states_queue.Clear();
     m_sdl_gamepad = nullptr;
+    m_hw_driving = false;
 
     const u8 connected_count = m_state.connected_count;
     m_state = {};
@@ -412,6 +512,7 @@ void GameController::PushStateLocked(u64 timestamp) {
 }
 
 void GameController::SetLightBarRGB(u8 const r, u8 const g, u8 const b) {
+    std::lock_guard sdl_lock{s_sdl_pads_mutex};
     if (override_colour.has_value()) {
         if (m_sdl_gamepad) {
             SDL_SetGamepadLED(m_sdl_gamepad, override_colour->r, override_colour->g,
@@ -434,6 +535,7 @@ Colour GameController::GetLightBarRGB() {
 }
 
 void GameController::PollLightColour() {
+    std::lock_guard sdl_lock{s_sdl_pads_mutex};
     if (m_sdl_gamepad != nullptr) {
         SDL_SetGamepadLED(m_sdl_gamepad, colour.r, colour.g, colour.b);
     }
@@ -456,6 +558,7 @@ void GameControllers::ResetLightbarColors() {
 }
 
 bool GameController::SetVibration(u8 smallMotor, u8 largeMotor) {
+    std::lock_guard sdl_lock{s_sdl_pads_mutex};
     if (m_sdl_gamepad != nullptr) {
         return SDL_RumbleGamepad(m_sdl_gamepad, (smallMotor / 255.0f) * 0xFFFF,
                                  (largeMotor / 255.0f) * 0xFFFF, -1);
@@ -467,6 +570,22 @@ static bool is_first_check = true;
 
 void GameControllers::TryOpenSDLControllers() {
     using namespace Libraries::UserService;
+    if (!SDL_IsMainThread()) {
+        if (!m_open_queued.exchange(true, std::memory_order_acq_rel)) {
+            const bool queued = SDL_RunOnMainThread(
+                [](void* userdata) {
+                    auto* self = static_cast<GameControllers*>(userdata);
+                    self->TryOpenSDLControllers();
+                    self->m_open_queued.store(false, std::memory_order_release);
+                },
+                this, false);
+            if (!queued) {
+                m_open_queued.store(false, std::memory_order_release);
+            }
+        }
+        return;
+    }
+
     SDL_InitSubSystem(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_SetHint(SDL_HINT_XINPUT_ENABLED, "1");
@@ -500,9 +619,13 @@ void GameControllers::TryOpenSDLControllers() {
             if (!still_connected) {
                 if (!SDL_GamepadConnected(pad)) {
                     LOG_INFO(Input, "Gamepad in slot {} disconnected", i);
-                    SDL_CloseGamepad(pad);
                     controllers[i]->DisconnectController();
                     controllers[i]->user_id = -1;
+                    {
+                        std::lock_guard sdl_lock{s_sdl_pads_mutex};
+                        s_sdl_pads[i] = nullptr;
+                    }
+                    SDL_CloseGamepad(pad);
                     slot_taken[i] = false;
                 } else {
                     assigned_ids.insert(id);
@@ -524,6 +647,7 @@ void GameControllers::TryOpenSDLControllers() {
                 continue;
             }
 
+            bool assigned = false;
             for (int i = 0; i < 4; i++) {
                 if (!slot_taken[i]) {
                     auto u = UserManagement.GetUserByPlayerIndex(i + 1);
@@ -539,10 +663,15 @@ void GameControllers::TryOpenSDLControllers() {
                         UserManagement.LoginUser(u, i + 1);
                     }
                     c->ConnectController(pad);
+                    {
+                        std::lock_guard sdl_lock{s_sdl_pads_mutex};
+                        s_sdl_pads[i] = pad;
+                    }
                     if (i == 0) {
                         Input::GlyphManager::Instance().NotifyGamepadConnected(pad);
                     }
                     assigned_ids.insert(id);
+                    assigned = true;
 
                     if (EmulatorSettings.IsMotionControlsEnabled()) {
                         if (SDL_SetGamepadSensorEnabled(c->m_sdl_gamepad, SDL_SENSOR_GYRO, true)) {
@@ -558,6 +687,9 @@ void GameControllers::TryOpenSDLControllers() {
                     }
                     break;
                 }
+            }
+            if (!assigned) {
+                SDL_CloseGamepad(pad);
             }
         }
     }

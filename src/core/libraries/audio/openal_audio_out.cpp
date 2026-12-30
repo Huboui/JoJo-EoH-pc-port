@@ -5,7 +5,6 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
-#include <thread>
 #include <vector>
 #include <AL/al.h>
 #include <AL/alc.h>
@@ -26,7 +25,6 @@
 #ifndef AL_SOFT_direct_channels_remix
 #define AL_REMIX_UNMATCHED_SOFT 0x0002
 #endif
-#include <queue>
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/audio/audioout.h"
@@ -48,12 +46,10 @@ constexpr float INV_VOLUME_0DB = 1.0f / VOLUME_0DB;
 constexpr float VOLUME_EPSILON = 0.001f;
 // Timing constants
 constexpr u64 VOLUME_CHECK_INTERVAL_US = 50000; // Check every 50ms
-constexpr u64 MIN_SLEEP_THRESHOLD_US = 10;
-constexpr u64 TIMING_RESYNC_THRESHOLD_US = 100000; // Resync if >100ms behind
 
 // OpenAL constants
 constexpr ALsizei NUM_BUFFERS = 6;
-constexpr ALsizei BUFFER_QUEUE_THRESHOLD = 2; // Queue more buffers when below this
+constexpr u32 MAX_QUEUE_LATENCY_MS = 100; // Cap queued audio latency to ~100ms
 
 // Channel positions
 enum ChannelPos : u8 {
@@ -74,8 +70,7 @@ enum ChannelPos : u8 {
 class OpenALPortBackend : public PortBackend {
 public:
     explicit OpenALPortBackend(const PortOut& port)
-        : frame_size(port.format_info.FrameSize()), guest_buffer_size(port.BufferSize()),
-          buffer_frames(port.buffer_frames), sample_rate(port.sample_rate),
+        : buffer_frames(port.buffer_frames), sample_rate(port.sample_rate),
           num_channels(port.format_info.num_channels), is_float(port.format_info.is_float),
           is_std(port.format_info.is_std), channel_layout(port.format_info.channel_layout),
           device_registered(false), device_name(GetDeviceName(port.type)) {
@@ -86,11 +81,11 @@ public:
     }
 
     ~OpenALPortBackend() override {
-        // Unregister port before cleanup
+        // Delete OpenAL source and buffers while the device context is still registered/alive.
+        Cleanup();
         if (device_registered) {
             OpenALDevice::GetInstance().UnregisterPort(device_name);
         }
-        Cleanup();
     }
 
     void Output(void* ptr) override {
@@ -118,7 +113,8 @@ public:
             FoldLfeIntoFronts();
         }
 
-        // Reclaim processed buffers
+        // Reclaim processed buffers (clear any prior AL error first so the loop never aborts early)
+        alGetError();
         ALint processed = 0;
         alGetSourcei(source, AL_BUFFERS_PROCESSED, &processed);
 
@@ -133,7 +129,31 @@ public:
             }
         }
 
-        // Queue buffer
+        // Enforce low-latency queue cap: if queued buffers exceed our cap or no free buffer
+        // remains, flush stale queued audio before pushing the fresh frame.
+        ALint queued = 0;
+        alGetSourcei(source, AL_BUFFERS_QUEUED, &queued);
+        if (queued >= max_queued_buffers || available_buffers.empty()) [[unlikely]] {
+            LOG_DEBUG(Lib_AudioOut,
+                      "Clearing backed up OpenAL audio queue (queued: {}, max: {}, free: {})",
+                      queued, max_queued_buffers, available_buffers.size());
+            alSourceStop(source);
+            ALint to_unqueue = 0;
+            alGetSourcei(source, AL_BUFFERS_QUEUED, &to_unqueue);
+            alGetError();
+            while (to_unqueue > 0) {
+                ALuint buffer_id = 0;
+                alSourceUnqueueBuffers(source, 1, &buffer_id);
+                if (alGetError() == AL_NO_ERROR) {
+                    available_buffers.push_back(buffer_id);
+                    to_unqueue--;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        // Queue fresh buffer
         if (!available_buffers.empty()) {
             ALuint buffer_id = available_buffers.back();
             available_buffers.pop_back();
@@ -148,27 +168,18 @@ public:
             alSourceQueueBuffers(source, 1, &buffer_id);
         }
 
-        // Check state and queue health
+        // Restart source if it stopped due to underrun or queue flush
         ALint state = 0;
-        ALint queued = 0;
         alGetSourcei(source, AL_SOURCE_STATE, &state);
         alGetSourcei(source, AL_BUFFERS_QUEUED, &queued);
 
         if (state != AL_PLAYING && queued > 0) {
-            LOG_DEBUG(Lib_AudioOut, "Audio underrun detected (queued: {}), restarting source",
+            LOG_DEBUG(Lib_AudioOut, "Audio source not playing (queued: {}), restarting source",
                       queued);
             alSourcePlay(source);
         }
 
-        // Only sleep if we have healthy buffer queue
-        if (queued >= 2) {
-            HandleTiming(current_time);
-        } else {
-            next_output_time = current_time + period_us;
-        }
-
         last_output_time.store(current_time, std::memory_order_release);
-        output_count++;
     }
     void SetVolume(const std::array<int, 8>& ch_volumes) override {
         if (!device_context->MakeCurrent(device_name)) {
@@ -241,8 +252,11 @@ private:
         LOG_INFO(Lib_AudioOut, "Using OpenAL device for port type {}: '{}'", static_cast<int>(type),
                  device_name);
 
-        // Calculate timing parameters
-        period_us = (1000000ULL * buffer_frames + sample_rate / 2) / sample_rate;
+        // Calculate low-latency queue cap (~100ms, at least 2 buffers, at most NUM_BUFFERS)
+        const u64 buffer_duration_us = (1000000ULL * buffer_frames + sample_rate / 2) / sample_rate;
+        const ALint latency_cap_buffers = static_cast<ALint>(
+            (static_cast<u64>(MAX_QUEUE_LATENCY_MS) * 1000ULL) / std::max<u64>(buffer_duration_us, 1));
+        max_queued_buffers = std::clamp<ALint>(latency_cap_buffers, 2, NUM_BUFFERS);
 
         // Check for AL_EXT_FLOAT32 extension
         has_float_ext = alIsExtensionPresent("AL_EXT_FLOAT32");
@@ -314,18 +328,20 @@ private:
         current_gain.store(EmulatorSettings.GetVolumeSlider() * 0.01f, std::memory_order_relaxed);
         alSourcef(source, AL_GAIN, current_gain.load(std::memory_order_relaxed));
 
-        // Prime buffers with silence
+        // Prime minimal buffers with silence to prevent initial underrun without adding latency
+        const size_t prime_count =
+            std::min<size_t>(2, static_cast<size_t>(std::max<ALint>(max_queued_buffers - 1, 1)));
         if (use_native_float) {
-            std::vector<float> silence(buffer_frames * num_channels, 0.0f);
-            for (size_t i = 0; i < buffers.size() - 1; i++) {
+            std::vector<float> silence(buffer_frames * out_channels, 0.0f);
+            for (size_t i = 0; i < prime_count && !available_buffers.empty(); i++) {
                 ALuint buffer_id = available_buffers.back();
                 available_buffers.pop_back();
                 alBufferData(buffer_id, format, silence.data(), buffer_size_bytes, sample_rate);
                 alSourceQueueBuffers(source, 1, &buffer_id);
             }
         } else {
-            std::vector<s16> silence(buffer_frames * num_channels, 0);
-            for (size_t i = 0; i < buffers.size() - 1; i++) {
+            std::vector<s16> silence(buffer_frames * out_channels, 0);
+            for (size_t i = 0; i < prime_count && !available_buffers.empty(); i++) {
                 ALuint buffer_id = available_buffers.back();
                 available_buffers.pop_back();
                 alBufferData(buffer_id, format, silence.data(), buffer_size_bytes, sample_rate);
@@ -364,6 +380,7 @@ private:
         if (!buffers.empty()) {
             alDeleteBuffers(static_cast<ALsizei>(buffers.size()), buffers.data());
             buffers.clear();
+            available_buffers.clear();
         }
     }
 
@@ -402,29 +419,6 @@ private:
             } else {
                 LOG_ERROR(Lib_AudioOut, "Failed to set audio gain: {}", GetALErrorString(error));
             }
-        }
-    }
-
-    void HandleTiming(u64 current_time) {
-        if (next_output_time == 0) [[unlikely]] {
-            next_output_time = current_time + period_us;
-            return;
-        }
-
-        const s64 time_diff = static_cast<s64>(current_time - next_output_time);
-
-        if (time_diff > static_cast<s64>(TIMING_RESYNC_THRESHOLD_US)) [[unlikely]] {
-            next_output_time = current_time + period_us;
-        } else if (time_diff < 0) {
-            const u64 time_to_wait = static_cast<u64>(-time_diff);
-            next_output_time += period_us;
-
-            if (time_to_wait > MIN_SLEEP_THRESHOLD_US) {
-                const u64 sleep_duration = time_to_wait - MIN_SLEEP_THRESHOLD_US;
-                std::this_thread::sleep_for(std::chrono::microseconds(sleep_duration));
-            }
-        } else {
-            next_output_time += period_us;
         }
     }
 
@@ -1030,8 +1024,6 @@ private:
     }
 
     // Audio format parameters
-    const u32 frame_size;
-    const u32 guest_buffer_size;
     const u32 buffer_frames;
     const u32 sample_rate;
     const u32 num_channels;
@@ -1039,11 +1031,9 @@ private:
     const bool is_std;
     const std::array<int, 8> channel_layout;
 
-    alignas(64) u64 period_us{0};
     alignas(64) std::atomic<u64> last_output_time{0};
-    u64 next_output_time{0};
     u64 last_volume_check_time{0};
-    u32 output_count{0};
+    ALint max_queued_buffers{NUM_BUFFERS};
 
     // OpenAL objects
     OpenALDevice* device_context{nullptr};

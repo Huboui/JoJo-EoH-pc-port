@@ -1,38 +1,50 @@
 ================================================================================
-  JOJO'S BIZARRE ADVENTURE: EYES OF HEAVEN (CUSA04909) - PC STANDALONE RELEASE
+  JOJO'S BIZARRE ADVENTURE: EYES OF HEAVEN (MULTI-REGION) - PC PORT (v1.3.0)
 ================================================================================
-Complete User, Controls & Multiplayer Setup Guide
-Edition: Rust Fast Launcher + Offline / Online Mode + Steam Input & Keycaps
+Complete User, Cross-Platform, Controls, Patches & Multiplayer Setup Guide
+Edition: v1.3.0 | Windows x64 | Windows on ARM | Linux / Steam Deck | RecompLauncher
 
 --------------------------------------------------------------------------------
 TABLE OF CONTENTS
 --------------------------------------------------------------------------------
-1. Part 1: Game Extraction & Setup (game_data/CUSA04909)
-2. Part 2: Using the Rust Launcher (Offline vs. Online Mode)
-3. Part 3: Dynamic Button Prompts (Steam Input, SDL3 & Custom Keycaps)
-4. Part 4: Online Multiplayer & Steam Invites Guide
-5. Part 5: Low-End PC Optimizations & OptiScaler (FSR 3.1 / XeSS / DLSS)
-6. Part 6: Windows on ARM Laptops (Snapdragon X / Prism / Adreno)
-7. Troubleshooting & FAQ
+1. Part 1: Game Extraction & Setup (game_data/<CUSA*>)
+2. Part 2: Using the Rust Launcher (Offline vs. Online, Language, 60 FPS)
+3. Part 3: Custom Texture Packs & AOB Patches (60 FPS / Ultrawide)
+4. Part 4: Dynamic Button Prompts (Steam Input, SDL3, Mouse & NumPad)
+5. Part 5: Online Multiplayer (1v1 & 2v2) & Steam Invites Guide
+6. Part 6: Windows x64 & OptiScaler (FSR 3.1 / XeSS / DLSS)
+7. Part 7: Windows on ARM Laptops (Snapdragon X / Prism / Adreno)
+8. Part 8: Linux / SteamOS / Steam Deck Native Guide
+9. Part 9: RecompLauncher Integration & Native Achievements
+10. Troubleshooting & FAQ
 
 ================================================================================
-PART 1: GAME EXTRACTION & SETUP (game_data/CUSA04909)
+PART 1: GAME EXTRACTION & SETUP (game_data/<CUSA*>)
 ================================================================================
-Due to legal and copyright compliance, no copyrighted game assets (.pkg, eboot.bin,
-or .cpk archives) are distributed with this software. You must supply your own
-legally dumped copy of JoJo's Bizarre Adventure: Eyes of Heaven (Title ID: CUSA04909).
+Due to legal and copyright compliance, no copyrighted game assets (.pkg,
+eboot.bin, or .cpk archives) are distributed with this software. You must
+supply your own legally dumped copy of JoJo's Bizarre Adventure: Eyes of Heaven.
 
-Option A -- Automatic Extraction via pkg_extractor.exe:
-  1. Drag and drop your dumped PS4 game PKG file (e.g., CUSA04909.pkg)
-     directly onto "pkg_extractor.exe".
+Supported Regions (Auto-Detected):
+  - CUSA04909 (Europe / EU)
+  - CUSA03027 (North America / US)
+  - CUSA02631 (Japan / JP)
+  - CUSA04897 (Asia / HK)
+  - Any other Eyes of Heaven CUSA* dump placed under "game_data/" is also
+    detected automatically as a fallback.
+
+Option A -- Automatic Extraction via pkg_extractor.exe (Windows):
+  1. Drag and drop your dumped PS4 game PKG file (e.g., CUSA04909.pkg,
+     CUSA03027.pkg, CUSA02631.pkg, or CUSA04897.pkg) directly onto
+     "pkg_extractor.exe".
   2. The tool parses the PKG header and extracts the game files into
-     "game_data/CUSA04909/".
+     "game_data/<TitleID>/".
 
-Option B -- Manual Placement (Decrypted Dump):
+Option B -- Manual Placement (Decrypted Dump, Windows & Linux):
   Copy your dumped game files so the directory layout looks like:
 
      game_data/
-     +-- CUSA04909/
+     +-- <CUSA*>/                (e.g., CUSA04909, CUSA03027, CUSA02631, CUSA04897)
          +-- eboot.bin
          +-- sce_sys/
          |   +-- param.sfo
@@ -46,25 +58,27 @@ Option B -- Manual Placement (Decrypted Dump):
              +-- dataRegion1.cpk
              +-- sound0.cpk / sound1.cpk / stream0.cpk
 
-  Any extracted DLC folders placed inside "game_data/CUSA04909" are mounted
-  automatically at boot.
+  Any extracted DLC folders placed inside the active "game_data/<CUSA*>/"
+  folder are mounted automatically at boot.
 
 ================================================================================
-PART 2: USING THE RUST LAUNCHER (OFFLINE VS. ONLINE MODE)
+PART 2: USING THE RUST LAUNCHER (OFFLINE VS. ONLINE, LANGUAGE, 60 FPS)
 ================================================================================
-Run "EoH_Launcher.exe" to configure and start the game.
-- EoH_Launcher.exe is a lightweight native Rust GUI (~3.4 MB) that opens
-  immediately with ZERO Steam checks at startup.
-- You can adjust graphics, OptiScaler upscaling, controls, Discord Rich Presence,
-  and view trophies even when Steam is completely closed.
+Run "EoH_Launcher.exe" (Windows) or "./EoH_Launcher" (Linux) to configure and
+start the game.
+- EoH_Launcher is a lightweight native Rust GUI that opens immediately with
+  ZERO Steam checks at startup (<0.3s).
+- Adjust graphics, 60 FPS / Ultrawide patches, Custom Texture Packs, Game
+  Language, OptiScaler upscaling, controls, Discord Rich Presence, and view
+  trophies even when Steam is completely closed.
 - All settings are stored in "launcher_config.toml".
 
 Choose your Play Mode at the top of the Launcher:
 
 1. OFFLINE MODE (No Steam Needed):
    - Select "Offline Mode (No Steam Needed)" and click "PLAY (OFFLINE)".
-   - Skips all Steam checks and spawns: EoH_Game.exe --boot-direct --offline
-   - Inside EoH_Game.exe, SteamAPI_Init() is skipped and all online/lobby hooks
+   - Skips all Steam checks and spawns: EoH_Game --boot-direct --offline
+   - Inside EoH_Game, SteamAPI_Init() is skipped and all online/lobby hooks
      are cleanly disabled.
    - Play Story Mode, Free Battle, and Local modes without Steam running!
 
@@ -72,102 +86,215 @@ Choose your Play Mode at the top of the Launcher:
    - Open Steam and log in FIRST.
    - Select "Online Mode (Steam P2P)" and click "PLAY (ONLINE P2P)".
    - The launcher verifies Steam is running only when you click Play. If Steam
-     is closed, launch is blocked with a reminder box so you can open Steam
-     or switch to Offline Mode.
-   - Spawns: EoH_Game.exe --boot-direct --online
+     is closed, launch is blocked with a reminder so you can open Steam or
+     switch to Offline Mode.
+   - Spawns: EoH_Game --boot-direct --online
    - Uses steam_appid.txt (480 / Spacewar) and Valve Steam Datagram Relay (SDR)
      for zero-port-forward P2P multiplayer with virtual peer IPs (10.0.0.x).
 
+GAME LANGUAGE SELECTOR (New in v1.3.0):
+  - Select your desired in-game language inside EoH_Launcher (System Default,
+    English, French, Spanish, Italian, or Japanese) to switch text on
+    supported multi-language regions without editing config files by hand.
+
 ================================================================================
-PART 3: DYNAMIC BUTTON PROMPTS (STEAM INPUT, SDL3 & CUSTOM KEYCAPS)
+PART 3: CUSTOM TEXTURE PACKS & AOB PATCHES (60 FPS / ULTRAWIDE)
+================================================================================
+1. OPTIONAL 60 FPS MODE & ULTRAWIDE AOB PATCHES (New in v1.3.0):
+   - Toggle "60 FPS Mode" in EoH_Launcher -> Display & Graphics to unlock the
+     default 30 FPS cap using built-in AOB (Array-of-Bytes) runtime patches.
+   - Select 21:9 or 16:10 aspect ratio to enable the Ultrawide AOB patch for
+     clean widescreen rendering.
+   - If you ever encounter physics or cutscene quirks in a specific story
+     event, you can toggle 60 FPS off in the launcher and resume at 30 FPS.
+
+2. CUSTOM TEXTURE PACKS (New in v1.3.0):
+   - Enable "Custom Texture Packs" in EoH_Launcher.
+   - Place replacement texture files inside:
+        textures/<CUSA*>/    (e.g., textures/CUSA04909/ or textures/CUSA03027/)
+   - EoH_Game loads custom HD textures, character skins, and UI overrides at
+     runtime without modifying your original CPK files.
+
+================================================================================
+PART 4: DYNAMIC BUTTON PROMPTS (STEAM INPUT, SDL3, MOUSE & NUMPAD)
 ================================================================================
 The game dynamically replaces its in-game PS4 button atlas textures
 (cmn_button00.nut / cmn_button01.nut / cmn_button02.nut) in real time:
 
-- CONTROLLER PROMPTS:
-  * In Online Mode, EoH_Game.exe initializes Steam Input API (ISteamInput) and
+- CONTROLLER PROMPTS & XBOX USB FIX:
+  * In Online Mode, EoH_Game initializes Steam Input API (ISteamInput) and
     fetches exact PNG glyphs via GetGlyphPNGForActionOrigin() for DualShock 4,
     DualSense (PS5), Xbox One/Series/360, Nintendo Switch Pro, and Steam Deck.
   * In Offline Mode, SDL3 automatically detects the connected controller type
     and renders matching controller glyphs so icons never break offline.
+  * Spacewar (AppID 480) Steam Input hijacking is automatically disabled and
+    multi-slot XInput/SDL3 scanning is enabled so Xbox One/Series USB
+    controllers remain responsive in both Online and Offline modes.
   * Xbox View/Select maps directly to PS4 Touchpad Click.
 
-- KEYBOARD & MOUSE PROMPTS (Dynamic Custom Keycaps):
+- KEYBOARD & MOUSE + NUMPAD SUPPORT (Dynamic Custom Keycaps):
   * Select "Keyboard & Mouse" as your Active Input Device in the Launcher.
   * Remap any PS4 button (Cross, Circle, Square, Triangle, L1/R1, L2/R2, L3/R3,
-    Options, Touchpad, D-Pad, Left/Right Sticks) to any keyboard key OR mouse
-    button (LMB, RMB, MMB, M4, M5).
-  * In-game prompts dynamically render crisp keycaps matching the exact keys you
-    bound (for example [J], [K], [LMB], [RMB], [SPC], [ENT]).
-  * Prompt icons strictly follow your selected device with hysteresis cooldown
-    so icons never flicker.
+    Options, Touchpad, D-Pad, Left/Right Sticks) to any keyboard key, NumPad
+    key (kp0..kp9, works whether NumLock is ON or OFF), mouse button (LMB, RMB,
+    MMB, M4, M5), or mouse scroll wheel (Wheel Up / Wheel Down).
+  * Mouse Camera -> Right Stick: enable mouse look in the Launcher and tune
+    Mouse Camera Sensitivity to control the in-game camera smoothly with your
+    mouse.
+  * In-game prompts dynamically render crisp keycaps matching the exact keys
+    you bound (for example [J], [K], [LMB], [RMB], [SPC], [ENT]).
 
 ================================================================================
-PART 4: ONLINE MULTIPLAYER & STEAM INVITES GUIDE
+PART 5: ONLINE MULTIPLAYER (1v1 & 2v2) & STEAM INVITES GUIDE
 ================================================================================
 How to Host a Match & Invite Friends:
-  1. Both players open Steam and launch via EoH_Launcher.exe -> Online Mode.
+  1. All players open Steam and launch via EoH_Launcher -> Online Mode.
   2. In-game, navigate to Online Battle -> Player Match -> 1v1 or 2v2 -> Host.
   3. Open Steam Overlay (Shift+Tab) to invite friends (or have them right-click
      your name in Steam -> "Join Game").
-  4. Once accepted, both players connect directly over Steam Relay P2P.
+  4. Once accepted, players connect directly over Steam Datagram Relay (SDR)
+     P2P. In 2v2 matches, all 4 players automatically establish a full-mesh P2P
+     session (10.0.0.1..4) so every peer communicates reliably.
+
+Searching Lobbies, Ping Bars & Rejoining Rooms:
+  - Public lobby searches display each host's Steam nickname alongside live
+    connection status and ping bars.
+  - Leaving a room and immediately hosting or joining another room cleanly
+    resets the lobby and peer state so you can hop between matches without
+    restarting the game.
+  - Steam invite joins and session-join handshake errors (response=4) have been
+    resolved for reliable room entry.
 
 ================================================================================
-PART 5: LOW-END PC OPTIMIZATIONS & OPTISCALER (FSR 3.1 / XeSS / DLSS)
+PART 6: WINDOWS X64 & OPTISCALER (FSR 3.1 / XeSS / DLSS)
 ================================================================================
-- OptiScaler proxy DLLs stay isolated inside "optiscaler/" so they never slow
-  down the Launcher or interfere with steam_api64.dll / Steam Overlay.
-- Pick your OptiScaler backend (Off, FSR 3.1 / FSR 4, Intel XeSS, NVIDIA DLSS)
-  and Quality preset (Quality, Balanced, Performance, Ultra Performance) inside
-  the Display & Graphics tab. The launcher updates optiscaler/OptiScaler.ini
-  automatically before booting the game.
-- Internal Render Resolution scaling (720p to 4K), FSR 1.0 + RCAS, Async Vulkan
-  disk pipeline caching, and High CPU process priority can all be toggled in
-  the Launcher.
+Requirements (Windows x64 PC & Gaming Laptops):
+  - Windows 10 or Windows 11 (64-bit).
+  - Vulkan 1.3+ GPU (NVIDIA GTX 900+, AMD RX 400+, Intel Iris Xe / Arc, or
+    modern integrated graphics) with current GPU drivers.
+
+OptiScaler & Low-End Optimizations:
+  - OptiScaler proxy DLLs stay isolated inside "optiscaler/" so they never slow
+    down the Launcher or interfere with steam_api64.dll / Steam Overlay.
+  - Pick your OptiScaler backend (Off, FSR 3.1 / FSR 4, Intel XeSS, NVIDIA
+    DLSS) and Quality preset (Quality, Balanced, Performance, Ultra
+    Performance) inside Display & Graphics. The launcher updates
+    optiscaler/OptiScaler.ini automatically before booting the game.
+  - Internal Render Resolution scaling (720p to 4K), FSR 1.0 + RCAS, Async
+    Vulkan disk pipeline caching, and High CPU process priority can all be
+    toggled in the Launcher.
 
 ================================================================================
-PART 6: WINDOWS ON ARM LAPTOPS (SNAPDRAGON X / PRISM / ADRENO)
+PART 7: WINDOWS ON ARM LAPTOPS (SNAPDRAGON X / PRISM / ADRENO)
 ================================================================================
 Requirements for Snapdragon X Elite / Plus / X2 (Windows on ARM64) laptops:
-- Windows 11 24H2 or 25H2 with Microsoft Prism's AVX/AVX2 emulation update
-  (required so the PS4 guest eboot.bin executes smoothly under Prism).
-- Latest Qualcomm Adreno Vulkan drivers installed for your laptop.
+  - Windows 11 24H2 or 25H2 with Microsoft Prism's AVX/AVX2 emulation update
+    (required so the PS4 guest eboot.bin executes smoothly under Prism).
+  - Latest Qualcomm Adreno Vulkan 1.3+ drivers installed for your laptop.
 
 Automatic Optimizations Included:
-- EoH_Game.exe remains x86_64 (required to share the address space with
-  eboot.bin), while the host C++ wrapper code is compiled targeting SSE4.2
-  instead of AVX2 so Microsoft Prism translates it significantly faster.
-- On first launch on an ARM64 host or Qualcomm Adreno GPU (vendor ID 0x5143),
-  both EoH_Launcher.exe and EoH_Game.exe automatically apply the "ARM / Adreno
-  Safe Preset":
-  * Default render resolution set to 720p (or select 900p in the Launcher)
-    with upscaling to your screen resolution.
-  * OptiScaler locked to FSR 3.1 (with built-in Vulkan FSR fallback); DLSS
-    and XeSS options are hidden because they are unsupported on Adreno GPUs.
-  * Optional Vulkan extensions fail gracefully if unavailable, D16_UNORM_S8_UINT
-    depth-stencil targets automatically fall back to D24_UNORM_S8_UINT or
-    D32_SFLOAT_S8_UINT, and linear render-target readbacks are disabled to
-    preserve Qualcomm Adreno TBDR / UBWC performance.
+  - EoH_Game.exe remains x86_64 (required to share address space with
+    eboot.bin), while the host C++ wrapper code is compiled targeting SSE4.2
+    instead of AVX2 so Microsoft Prism translates it significantly faster.
+  - On first launch on an ARM64 host or Qualcomm Adreno GPU (vendor ID 0x5143),
+    both EoH_Launcher.exe and EoH_Game.exe automatically apply the "ARM /
+    Adreno Safe Preset":
+    * Default render resolution set to 720p (or 900p selectable in Launcher)
+      with upscaling to your screen resolution.
+    * OptiScaler locked to FSR 3.1 (with built-in Vulkan FSR fallback); DLSS
+      and XeSS options are hidden because they are unsupported on Adreno GPUs.
+    * Optional Vulkan extensions fail gracefully if unavailable,
+      D16_UNORM_S8_UINT depth-stencil targets fall back to D24_UNORM_S8_UINT or
+      D32_SFLOAT_S8_UINT, and linear render-target readbacks are disabled to
+      preserve Qualcomm Adreno TBDR / UBWC performance.
+
+================================================================================
+PART 8: LINUX / STEAMOS / STEAM DECK NATIVE GUIDE (New in v1.3.0)
+================================================================================
+Requirements:
+  - 64-bit Linux (Ubuntu, Debian, Arch, Fedora, Bazzite) or SteamOS 3.5+.
+  - Vulkan 1.3+ drivers:
+    * AMD / Steam Deck: Mesa RADV (vulkan-radeon, Mesa 24.0+ recommended)
+    * Intel: Mesa ANV (vulkan-intel)
+    * NVIDIA: Proprietary driver 550+ or Mesa NVK
+
+Running Native Linux Binaries:
+  1. Place your dumped game files in "./game_data/<CUSA*>/" next to
+     "EoH_Launcher" and "EoH_Game".
+  2. Mark the binaries executable and launch:
+        chmod +x EoH_Launcher EoH_Game
+        ./EoH_Launcher
+  3. Keep "libsteam_api.so" and "steam_appid.txt" next to "EoH_Game" for
+     Online Mode (Steam P2P).
+
+Linux Data Paths:
+  - User data, saves, shader cache: ~/.local/share/shadPS4/
+  - Input profiles:                 ~/.local/share/shadPS4/input_config/
+  - Trophy cache:                   ~/.local/share/shadPS4/trophy/<NPWR*>/
+  - Custom texture packs:           ./textures/<CUSA*>/
+
+Steam Deck & Proton Notes:
+  - Add "EoH_Launcher" as a Non-Steam Game in Gaming Mode.
+  - Recommended Steam Deck preset: 720p (50%) + AMD FSR enabled.
+  - Steam Deck controller glyphs are detected automatically via Steam Input
+    and SDL3.
+  - Native Linux execution is recommended for best performance; if you prefer
+    Windows OptiScaler DLLs, you can also run the Windows build via Proton
+    Experimental or GE-Proton.
+
+================================================================================
+PART 9: RECOMPLAUNCHER INTEGRATION & NATIVE ACHIEVEMENTS (New in v1.3.0)
+================================================================================
+EoH PC Port integrates with RecompLauncher for one-click setup and achievements:
+  - Easy Setup: Import the included profile from "recomp_profile/" and point
+    RecompLauncher to your dumped "game_data/<CUSA*>/" folder.
+  - Managed Data Folders: Saves, shader caches, configs, and custom texture
+    packs stay cleanly isolated inside RecompLauncher's managed profile paths.
+  - Native Recomp Achievements (trophy_1..trophy_45): All 45 PS4 Eyes of Heaven
+    trophies (including encrypted trophy00.trp files) bridge directly to
+    RecompLauncher's native achievement overlay and progress tracker.
+  - See "docs/recomp-launcher.md" in the repository for full setup details.
 
 ================================================================================
 TROUBLESHOOTING & FAQ
 ================================================================================
 Q: "Steam must be running in the background to launch in Online Mode."
 A: Either open Steam before clicking Play, or switch Play Mode to Offline Mode
-   in EoH_Launcher.exe to play single-player and local modes without Steam.
+   in EoH_Launcher to play single-player and local modes without Steam.
 
 Q: My custom keybindings aren't reflected in-game.
-A: Change bindings in EoH_Launcher.exe -> Controls & Keybindings and click Play.
-   The launcher writes both launcher_config.toml and %APPDATA%\shadPS4\input_config\CUSA04909.ini.
+A: Change bindings in EoH_Launcher -> Controls & Keybindings and click Play.
+   The launcher writes launcher_config.toml as well as input_config profiles
+   (%APPDATA%\shadPS4\input_config\ on Windows, ~/.local/share/shadPS4/input_config/
+   on Linux) for all supported EoH regions and default.ini.
 
 Q: Trophies tab shows "No trophy cache found yet."
-A: Launch the game once so it extracts NPWR09694_00 trophy metadata and icons
-   into %APPDATA%\shadPS4\trophy\NPWR09694_00\.
+A: Launch the game once so it extracts your region's trophy metadata (including
+   encrypted trophy00.trp files) into the trophy cache folder
+   (NPWR09694_00, NPWR09261_00, NPWR10359_00, or any valid NPWR* folder).
+
+Q: Audio crackles, cuts out, or lags behind during long sessions.
+A: v1.3.0 combines the ATRAC9 (libSceAjm) decoding stability fixes with the
+   low-latency audio queue fix so voices and music stay smooth and in sync.
+   Make sure you are running the latest EoH_Game build.
+
+Q: My Xbox One USB controller is unresponsive when Steam is running.
+A: Spacewar (AppID 480) Steam Input hijacking is automatically disabled and all
+   XInput/SDL3 controller slots are scanned. If Steam still overrides your
+   controller, disable Steam Input for Spacewar in Steam controller settings.
+
+Q: Custom Texture Packs are not loading.
+A: Confirm "Custom Texture Packs" is enabled in EoH_Launcher and that your
+   replacement textures are placed in "textures/<CUSA*>/" matching your active
+   game's Title ID.
 
 Q: Game stays on a black screen on boot.
-A: Verify "game_data/CUSA04909/eboot.bin" exists and matches a clean decrypted
-   dump of CUSA04909.
+A: Verify "game_data/<CUSA*>/eboot.bin" exists (e.g., CUSA04909, CUSA03027,
+   CUSA02631, CUSA04897, or another valid EoH dump) and matches a clean
+   decrypted dump.
 
 ================================================================================
+Project Website: https://huboui.github.io/JoJo-EoH-pc-port/
+GitHub Repo:     https://github.com/Huboui/JoJo-EoH-pc-port
 Enjoy JoJo's Bizarre Adventure: Eyes of Heaven on PC!
 ================================================================================

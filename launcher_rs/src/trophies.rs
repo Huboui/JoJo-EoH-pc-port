@@ -6,7 +6,13 @@ use quick_xml::reader::Reader;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+const KNOWN_EOH_NP_COMM_IDS: &[&str] = &[
+    "NPWR09694_00", // EU
+    "NPWR09261_00", // JP
+    "NPWR10359_00", // US / Asia
+];
 
 pub struct TrophyEntry {
     pub id: i32,
@@ -74,12 +80,73 @@ fn decode_icon(path: &PathBuf) -> Option<(usize, usize, Vec<u8>)> {
     Some((w as usize, h as usize, img.into_raw()))
 }
 
+fn find_trophy_xml(trophy_dir: &Path) -> Option<PathBuf> {
+    let xml_dir = trophy_dir.join("Xml");
+    for preferred in ["TROP_01.XML", "TROP.XML", "TROP_00.XML"] {
+        let candidate = xml_dir.join(preferred);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let mut fallback_xmls = Vec::new();
+    if let Ok(entries) = fs::read_dir(&xml_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                let upper = name.to_ascii_uppercase();
+                if upper.starts_with("TROP") && upper.ends_with(".XML") {
+                    fallback_xmls.push(path);
+                }
+            }
+        }
+    }
+    fallback_xmls.sort();
+    fallback_xmls.into_iter().next()
+}
+
+fn has_valid_trophy_data(trophy_dir: &Path) -> bool {
+    trophy_dir.join("trophies_cache.json").is_file() || find_trophy_xml(trophy_dir).is_some()
+}
+
+fn detect_np_comm_id(trophy_root: &Path) -> Option<String> {
+    // 1. Check known Eyes of Heaven NPCommIDs first
+    for &known in KNOWN_EOH_NP_COMM_IDS {
+        if has_valid_trophy_data(&trophy_root.join(known)) {
+            return Some(known.to_string());
+        }
+    }
+
+    // 2. Fallback: scan for any NPWR* folder containing valid trophy XML or cache
+    let mut candidates = Vec::new();
+    if let Ok(entries) = fs::read_dir(trophy_root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if name.to_ascii_uppercase().starts_with("NPWR") && has_valid_trophy_data(&path) {
+                    candidates.push(name.to_string());
+                }
+            }
+        }
+    }
+    candidates.sort();
+    candidates.into_iter().next()
+}
+
 pub fn load_trophies_blocking() -> Vec<TrophyEntry> {
-    let np_comm_id = "NPWR09694_00";
-    let trophy_dir = get_appdata_shadps4_dir().join("trophy").join(np_comm_id);
+    let trophy_root = get_appdata_shadps4_dir().join("trophy");
+    let Some(np_comm_id) = detect_np_comm_id(&trophy_root) else {
+        return Vec::new();
+    };
+    let trophy_dir = trophy_root.join(&np_comm_id);
     let cache_file = trophy_dir.join("trophies_cache.json");
     let icons_dir = trophy_dir.join("Icons");
-    let unlocks = read_unlock_map(np_comm_id);
+    let unlocks = read_unlock_map(&np_comm_id);
 
     let mut entries = Vec::new();
 
@@ -102,81 +169,79 @@ pub fn load_trophies_blocking() -> Vec<TrophyEntry> {
         }
     }
 
-    // Fallback: parse TROP_01.XML or TROP.XML directly
+    // Fallback: parse TROP_01.XML / TROP.XML / TROP*.XML directly
     if entries.is_empty() {
-        let mut xml_path = trophy_dir.join("Xml").join("TROP_01.XML");
-        if !xml_path.exists() {
-            xml_path = trophy_dir.join("Xml").join("TROP.XML");
-        }
-        if let Ok(xml) = fs::read_to_string(xml_path) {
-            let mut reader = Reader::from_str(&xml);
-            reader.config_mut().trim_text(true);
-            let mut cur_id = -1i32;
-            let mut cur_grade = String::new();
-            let mut cur_name = String::new();
-            let mut cur_detail = String::new();
-            let mut in_name = false;
-            let mut in_detail = false;
-            loop {
-                match reader.read_event() {
-                    Ok(Event::Start(e)) => match e.name().as_ref() {
-                        b"trophy" => {
-                            cur_id = -1;
-                            cur_grade = "Bronze".to_string();
-                            cur_name.clear();
-                            cur_detail.clear();
-                            for attr in e.attributes().flatten() {
-                                let k = attr.key.as_ref();
-                                let v = attr.unescape_value().unwrap_or_default();
-                                if k == b"id" {
-                                    cur_id = v.parse().unwrap_or(-1);
-                                } else if k == b"ttype" {
-                                    cur_grade = match v.as_ref() {
-                                        "P" => "Platinum",
-                                        "G" => "Gold",
-                                        "S" => "Silver",
-                                        _ => "Bronze",
+        if let Some(xml_path) = find_trophy_xml(&trophy_dir) {
+            if let Ok(xml) = fs::read_to_string(xml_path) {
+                let mut reader = Reader::from_str(&xml);
+                reader.config_mut().trim_text(true);
+                let mut cur_id = -1i32;
+                let mut cur_grade = String::new();
+                let mut cur_name = String::new();
+                let mut cur_detail = String::new();
+                let mut in_name = false;
+                let mut in_detail = false;
+                loop {
+                    match reader.read_event() {
+                        Ok(Event::Start(e)) => match e.name().as_ref() {
+                            b"trophy" => {
+                                cur_id = -1;
+                                cur_grade = "Bronze".to_string();
+                                cur_name.clear();
+                                cur_detail.clear();
+                                for attr in e.attributes().flatten() {
+                                    let k = attr.key.as_ref();
+                                    let v = attr.unescape_value().unwrap_or_default();
+                                    if k == b"id" {
+                                        cur_id = v.parse().unwrap_or(-1);
+                                    } else if k == b"ttype" {
+                                        cur_grade = match v.as_ref() {
+                                            "P" => "Platinum",
+                                            "G" => "Gold",
+                                            "S" => "Silver",
+                                            _ => "Bronze",
+                                        }
+                                        .to_string();
                                     }
-                                    .to_string();
                                 }
                             }
-                        }
-                        b"name" => in_name = true,
-                        b"detail" => in_detail = true,
-                        _ => {}
-                    },
-                    Ok(Event::Text(t)) => {
-                        let txt = t.unescape().unwrap_or_default().to_string();
-                        if in_name {
-                            cur_name.push_str(&txt);
-                        } else if in_detail {
-                            cur_detail.push_str(&txt);
-                        }
-                    }
-                    Ok(Event::End(e)) => match e.name().as_ref() {
-                        b"name" => in_name = false,
-                        b"detail" => in_detail = false,
-                        b"trophy" => {
-                            if cur_id >= 0 {
-                                let (unlocked, ts) =
-                                    unlocks.get(&cur_id).copied().unwrap_or((false, 0));
-                                let icon_name = format!("TROP{cur_id:03}.PNG");
-                                let icon_rgba = decode_icon(&icons_dir.join(icon_name));
-                                entries.push(TrophyEntry {
-                                    id: cur_id,
-                                    name: cur_name.clone(),
-                                    detail: cur_detail.clone(),
-                                    grade: cur_grade.clone(),
-                                    unlocked,
-                                    timestamp: ts,
-                                    icon_rgba,
-                                });
+                            b"name" => in_name = true,
+                            b"detail" => in_detail = true,
+                            _ => {}
+                        },
+                        Ok(Event::Text(t)) => {
+                            let txt = t.unescape().unwrap_or_default().to_string();
+                            if in_name {
+                                cur_name.push_str(&txt);
+                            } else if in_detail {
+                                cur_detail.push_str(&txt);
                             }
                         }
+                        Ok(Event::End(e)) => match e.name().as_ref() {
+                            b"name" => in_name = false,
+                            b"detail" => in_detail = false,
+                            b"trophy" => {
+                                if cur_id >= 0 {
+                                    let (unlocked, ts) =
+                                        unlocks.get(&cur_id).copied().unwrap_or((false, 0));
+                                    let icon_name = format!("TROP{cur_id:03}.PNG");
+                                    let icon_rgba = decode_icon(&icons_dir.join(icon_name));
+                                    entries.push(TrophyEntry {
+                                        id: cur_id,
+                                        name: cur_name.clone(),
+                                        detail: cur_detail.clone(),
+                                        grade: cur_grade.clone(),
+                                        unlocked,
+                                        timestamp: ts,
+                                        icon_rgba,
+                                    });
+                                }
+                            }
+                            _ => {}
+                        },
+                        Ok(Event::Eof) | Err(_) => break,
                         _ => {}
-                    },
-                    Ok(Event::Eof) | Err(_) => break,
-                    _ => {}
+                    }
                 }
             }
         }

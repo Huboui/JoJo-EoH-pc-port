@@ -1,0 +1,313 @@
+{
+  "format": 1,
+  "game": "jojo-eoh-pc-port",
+  "source": "events",
+  "achievements": [
+    {
+      "id": 1,
+      "title": "You're an experienced fighter...",
+      "description": "Get an S Rank in 5 Story Mode battles.",
+      "points": 10,
+      "event": "trophy_1"
+    },
+    {
+      "id": 2,
+      "title": "Battle Genius",
+      "description": "Get an S Rank in every Story Mode battle.",
+      "points": 25,
+      "event": "trophy_2"
+    },
+    {
+      "id": 3,
+      "title": "Gimme a break. That sounds absolutely insane...",
+      "description": "Finish Chapter 1 of Story Mode.",
+      "points": 5,
+      "type": "progression",
+      "event": "trophy_3"
+    },
+    {
+      "id": 4,
+      "title": "You're Jean Pierre the turtle guy, right?",
+      "description": "Finish Chapter 2 of Story Mode.",
+      "points": 5,
+      "type": "progression",
+      "event": "trophy_4"
+    },
+    {
+      "id": 5,
+      "title": "T-Terrifying! The young Jotaro's terrifying!",
+      "description": "Finish Chapter 3 of Story Mode.",
+      "points": 5,
+      "type": "progression",
+      "event": "trophy_5"
+    },
+    {
+      "id": 6,
+      "title": "I'm Jonathan Joestar!",
+      "description": "Finish Chapter 4 of Story Mode.",
+      "points": 5,
+      "type": "progression",
+      "event": "trophy_6"
+    },
+    {
+      "id": 7,
+      "title": "Who's this mangy old fart?",
+      "description": "Finish Chapter 5 of Story Mode.",
+      "points": 5,
+      "type": "progression",
+      "event": "trophy_7"
+    },
+    {
+      "id": 8,
+      "title": "This man is my father!",
+      "description": "Finish Chapter 6 of Story Mode.",
+      "points": 5,
+      "type": "progression",
+      "event": "trophy_8"
+    },
+    {
+      "id": 9,
+      "title": "My friends...the Corpse...I've lost everything...",
+      "description": "Finish Chapter 7 of Story Mode.",
+      "points": 5,
+      "type": "progression",
+      "event": "trophy_9"
+    },
+    {
+      "id": 10,
+      "title": "I may be able to find a clue as to who I am!",
+      "description": "Finish Chapter 8 of Story Mode.",
+      "points": 5,
+      "type": "progression",
+      "event": "trophy_10"
+    },
+    {
+      "id": 11,
+      "title": "Bow before my reality!",
+      "description": "Finish Chapter 9 of Story Mode.",
+      "points": 5,
+      "type": "progression",
+      "event": "trophy_11"
+    },
+    {
+      "id": 12,
+      "title": "That's all I have to say...",
+      "description": "Finish Chapter 10 of Story Mode.",
+      "points": 5,
+      "type": "progression",
+      "event": "trophy_12"
+    },
+    {
+      "id": 13,
+      "title": "He will bring salvation to the human race!",
+      "description": "Finish Chapter 11 of Story Mode.",
+      "points": 5,
+      "type": "progression",
+      "event": "trophy_13"
+    },
+    {
+      "id": 14,
+      "title": "Sorry for not paying attention...",
+      "description": "Finish Story Mode.",
+      "points": 25,
+      "type": "win",
+      "event": "trophy_14"
+    },
+    {
+      "id": 15,
+      "title": "It's been a difficult road. We couldn't have come this far without some luck...",
+      "description": "Finish 5 missions.",
+      "points": 10,
+      "event": "trophy_15"
+    },
+    {
+      "id": 16,
+      "title": "I can get anything I want!",
+      "description": "Collect 50 Kameyu Stickers.",
+      "points": 5,
+      "event": "trophy_16"
+    },
+    {
+      "id": 17,
+      "title": "Heh heh heh...no need to hold back!",
+      "description": "Win 10 Revenge battles.",
+      "points": 5,
+      "event": "trophy_17"
+    },
+    {
+      "id": 18,
+      "title": "I-I can't speak...or breathe...!",
+      "description": "Win a game of Cheating Poker.",
+      "points": 5,
+      "event": "trophy_18"
+    },
+    {
+      "id": 19,
+      "title": "I'm gonna pound you into shape!",
+      "description": "Play your first Free Battle.",
+      "points": 5,
+      "event": "trophy_19"
+    },
+    {
+      "id": 20,
+      "title": "Fight club!",
+      "description": "Finish 5 Free Battles.",
+      "points": 10,
+      "event": "trophy_20"
+    },
+    {
+      "id": 21,
+      "title": "Let's go, JoJo!",
+      "description": "Use a Dual Combo 10 times.",
+      "points": 5,
+      "event": "trophy_21"
+    },
+    {
+      "id": 22,
+      "title": "You must be eliminated!",
+      "description": "Use a Dual Combo Finish 5 times.",
+      "points": 10,
+      "event": "trophy_22"
+    },
+    {
+      "id": 23,
+      "title": "You and me. Two Hamons!",
+      "description": "Use a Dual Heat Attack 10 times.",
+      "points": 5,
+      "event": "trophy_23"
+    },
+    {
+      "id": 24,
+      "title": "Time to get desperate!",
+      "description": "Use a Flash Burst 10 times.",
+      "points": 5,
+      "event": "trophy_24"
+    },
+    {
+      "id": 25,
+      "title": "Now you've got some fire in your eyes!",
+      "description": "Use a Flash Cancel 5 times.",
+      "points": 5,
+      "event": "trophy_25"
+    },
+    {
+      "id": 26,
+      "title": "Weak, WEAK!",
+      "description": "Use a Guard Break 5 times.",
+      "points": 10,
+      "event": "trophy_26"
+    },
+    {
+      "id": 27,
+      "title": "I believe you just shivered.",
+      "description": "Use a Style Action 25 times in battle.",
+      "points": 5,
+      "event": "trophy_27"
+    },
+    {
+      "id": 28,
+      "title": "You can attack that quickly, from so far away...?",
+      "description": "Use an EX Skill 10 times.",
+      "points": 5,
+      "event": "trophy_28"
+    },
+    {
+      "id": 29,
+      "title": "A Goddess was born in this world!",
+      "description": "Recover health in the Dimensional Wall 5 times.",
+      "points": 5,
+      "event": "trophy_29"
+    },
+    {
+      "id": 30,
+      "title": "Time to find out who this guy really is!",
+      "description": "Throw 10 stage objects.",
+      "points": 5,
+      "event": "trophy_30"
+    },
+    {
+      "id": 31,
+      "title": "Let's put the final nail in the coffin.",
+      "description": "Defeat 5 opponents with a Dual Heat Attack.",
+      "points": 5,
+      "event": "trophy_31"
+    },
+    {
+      "id": 32,
+      "title": "The winner is...me! By a mile!",
+      "description": "Defeat every opponent in one battle with a Dual Heat Attack.",
+      "points": 10,
+      "event": "trophy_32"
+    },
+    {
+      "id": 33,
+      "title": "Just who am I...?",
+      "description": "Earn your first JoJolity.",
+      "points": 5,
+      "event": "trophy_33"
+    },
+    {
+      "id": 34,
+      "title": "I happen to be very familiar with video games...",
+      "description": "Meet 50 JoJolity conditions.",
+      "points": 5,
+      "event": "trophy_34"
+    },
+    {
+      "id": 35,
+      "title": "You've played this game a ton, haven't you?!",
+      "description": "Meet 100 JoJolity conditions.",
+      "points": 10,
+      "event": "trophy_35"
+    },
+    {
+      "id": 36,
+      "title": "I'll just share this terrible omen with you...",
+      "description": "Trigger your first Dramatic Finish.",
+      "points": 5,
+      "event": "trophy_36"
+    },
+    {
+      "id": 37,
+      "title": "Tacos",
+      "description": "Trigger every Dramatic Finish.",
+      "points": 10,
+      "event": "trophy_37"
+    },
+    {
+      "id": 38,
+      "title": "Di Molto! Great!",
+      "description": "Land a combo of 40 hits or more.",
+      "points": 5,
+      "event": "trophy_38"
+    },
+    {
+      "id": 39,
+      "title": "That's good! That's the BEST!",
+      "description": "Land a combo of 60 hits or more.",
+      "points": 5,
+      "event": "trophy_39"
+    },
+    {
+      "id": 43,
+      "title": "Drink some tea...and let's have a little chat...",
+      "description": "Buy 50 shop items.",
+      "points": 5,
+      "event": "trophy_43"
+    },
+    {
+      "id": 44,
+      "title": "Th-there are so many in this age...",
+      "description": "Buy 150 shop items.",
+      "points": 10,
+      "event": "trophy_44"
+    },
+    {
+      "id": 45,
+      "title": "Your memories are mine!",
+      "description": "Complete the JoJo Glossary.",
+      "points": 5,
+      "event": "trophy_45"
+    }
+  ]
+}

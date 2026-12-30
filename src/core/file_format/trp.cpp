@@ -8,6 +8,7 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "core/file_format/trp.h"
+#include "core/recomp_launcher.h"
 
 static void DecryptEFSM(std::span<const u8, 16> trophyKey, std::span<const u8, 16> NPcommID,
                         std::span<const u8, 16> efsmIv, std::span<const u8> ciphertext,
@@ -51,6 +52,7 @@ bool TRP::Extract(const std::filesystem::path& trophyPath, std::string npCommId,
 
     s32 trpFileIndex = 0;
     bool success = true;
+    bool xmlDecryptionFailed = false;
     const auto cleanupOnFailure = [&outputPath] {
         std::error_code ec;
         std::filesystem::remove_all(outputPath, ec);
@@ -119,12 +121,13 @@ bool TRP::Extract(const std::filesystem::path& trophyPath, std::string npCommId,
                 if (npCommId.size() >= 12 && npCommId[0] == 'N' && npCommId[1] == 'P') {
                     if (!ProcessEncryptedXmlEntry(file, entry, outputPath, name, user_key,
                                                   npCommId)) {
-                        success = false;
-                        // Continue with next entry
+                        xmlDecryptionFailed = true;
+                        // Continue extracting remaining entries (especially unencrypted PNG icons)
                     }
                 } else {
                     LOG_WARNING(Common_Filesystem,
                                 "Skipping encrypted XML entry - invalid NPCommID");
+                    xmlDecryptionFailed = true;
                     // Skip this entry but continue
                 }
             } else {
@@ -145,6 +148,14 @@ bool TRP::Extract(const std::filesystem::path& trophyPath, std::string npCommId,
     }
 
     if (!success) {
+        cleanupOnFailure();
+        return false;
+    }
+
+    // If the encrypted XML could not be decrypted with the console trophy key,
+    // install the embedded 46-trophy English fallback list so trophies unlock and save.
+    const bool hasReadableXml = Core::RecompLauncher::EnsureReadableTrophies(outputPath, npCommId);
+    if (xmlDecryptionFailed && !hasReadableXml) {
         cleanupOnFailure();
         return false;
     }

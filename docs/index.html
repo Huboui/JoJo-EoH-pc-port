@@ -1,0 +1,1032 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>JoJo's Bizarre Adventure: Eyes of Heaven — Standalone PC Port (v1.3.0)</title>
+  <meta name="description" content="High-performance standalone PC port of JoJo's Bizarre Adventure: Eyes of Heaven for Windows x64, Windows on ARM, Linux, Steam Deck, and RecompLauncher — featuring 2v2 Steam P2P, 60 FPS & Ultrawide patches, Custom Texture Packs, and Encrypted Trophies.">
+  <style>
+    :root {
+      --bg-base: #0b0914;
+      --bg-surface: #141024;
+      --bg-card: #1b1630;
+      --bg-card-hover: #231c3d;
+      --border: rgba(212, 175, 55, 0.22);
+      --border-strong: rgba(212, 175, 55, 0.52);
+      --gold: #e6c25b;
+      --gold-bright: #ffe17d;
+      --gold-dim: #a88732;
+      --purple: #9d5cff;
+      --purple-glow: rgba(157, 92, 255, 0.28);
+      --text-main: #f4f1fa;
+      --text-muted: #b8b0cc;
+      --text-subtle: #8b82a3;
+      --code-bg: #0f0c1b;
+      --radius: 14px;
+      --radius-sm: 9px;
+      --shadow: 0 18px 45px rgba(0, 0, 0, 0.45);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background-color: var(--bg-base);
+      background-image:
+        radial-gradient(circle at 18% 8%, rgba(157, 92, 255, 0.2), transparent 42%),
+        radial-gradient(circle at 82% 12%, rgba(230, 194, 91, 0.16), transparent 38%),
+        linear-gradient(180deg, #0b0914 0%, #100c1e 50%, #090711 100%);
+      color: var(--text-main);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--gold);
+      text-decoration: none;
+      transition: color 0.2s ease, opacity 0.2s ease;
+    }
+
+    a:hover {
+      color: var(--gold-bright);
+    }
+
+    .container {
+      width: min(1120px, 92vw);
+      margin: 0 auto;
+    }
+
+    /* Top Nav */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(11, 9, 20, 0.84);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.85rem 0;
+      gap: 1rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      color: var(--text-main);
+      font-size: 1rem;
+    }
+
+    .brand-star {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--gold-bright), var(--gold-dim));
+      color: #120c1f;
+      font-size: 1rem;
+      font-weight: 900;
+      box-shadow: 0 0 18px rgba(230, 194, 91, 0.4);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 1.4rem;
+      font-size: 0.92rem;
+      font-weight: 600;
+    }
+
+    .nav-links a {
+      color: var(--text-muted);
+    }
+
+    .nav-links a:hover {
+      color: var(--gold-bright);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 5.2rem 0 4rem;
+      text-align: center;
+      position: relative;
+    }
+
+    .badge-row {
+      display: inline-flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.6rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .version-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.38rem 0.95rem;
+      border-radius: 999px;
+      background: linear-gradient(135deg, rgba(230, 194, 91, 0.2), rgba(157, 92, 255, 0.22));
+      border: 1px solid var(--border-strong);
+      color: var(--gold-bright);
+      font-size: 0.85rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      box-shadow: 0 0 24px rgba(230, 194, 91, 0.16);
+    }
+
+    .version-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--gold-bright);
+      box-shadow: 0 0 10px var(--gold-bright);
+    }
+
+    .platform-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.38rem 0.85rem;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: var(--text-muted);
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+
+    .hero h1 {
+      margin: 0 auto 1.1rem;
+      max-width: 880px;
+      font-size: clamp(2.1rem, 4.8vw, 3.6rem);
+      line-height: 1.12;
+      font-weight: 900;
+      letter-spacing: -0.02em;
+      background: linear-gradient(135deg, #ffffff 15%, var(--gold-bright) 60%, #d4a63f 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+
+    .hero-sub {
+      margin: 0 auto 2.2rem;
+      max-width: 720px;
+      color: var(--text-muted);
+      font-size: clamp(1rem, 1.8vw, 1.16rem);
+    }
+
+    .cta-group {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 1rem;
+      margin-bottom: 2.4rem;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.55rem;
+      padding: 0.88rem 1.65rem;
+      border-radius: 12px;
+      font-weight: 700;
+      font-size: 0.98rem;
+      cursor: pointer;
+      transition: transform 0.18s ease, box-shadow 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--gold-bright), #cfa135);
+      color: #130d21;
+      border: 1px solid var(--gold-bright);
+      box-shadow: 0 10px 28px rgba(230, 194, 91, 0.28);
+    }
+
+    .btn-primary:hover {
+      color: #130d21;
+      transform: translateY(-2px);
+      box-shadow: 0 14px 34px rgba(230, 194, 91, 0.4);
+    }
+
+    .btn-secondary {
+      background: rgba(27, 22, 48, 0.85);
+      color: var(--text-main);
+      border: 1px solid var(--border-strong);
+    }
+
+    .btn-secondary:hover {
+      color: var(--gold-bright);
+      background: var(--bg-card-hover);
+      transform: translateY(-2px);
+    }
+
+    .hero-stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.9rem;
+      max-width: 860px;
+      margin: 0 auto;
+    }
+
+    .stat-box {
+      background: rgba(20, 16, 36, 0.8);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.95rem 0.8rem;
+    }
+
+    .stat-value {
+      font-size: 1.15rem;
+      font-weight: 800;
+      color: var(--gold-bright);
+    }
+
+    .stat-label {
+      font-size: 0.8rem;
+      color: var(--text-subtle);
+      margin-top: 0.15rem;
+    }
+
+    /* Section Headers */
+    section {
+      padding: 3.6rem 0;
+    }
+
+    .section-header {
+      text-align: center;
+      margin-bottom: 2.3rem;
+    }
+
+    .section-kicker {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--gold);
+      margin-bottom: 0.45rem;
+    }
+
+    .section-header h2 {
+      margin: 0 0 0.6rem;
+      font-size: clamp(1.6rem, 3vw, 2.25rem);
+      font-weight: 800;
+      letter-spacing: -0.015em;
+    }
+
+    .section-header p {
+      margin: 0 auto;
+      max-width: 660px;
+      color: var(--text-muted);
+      font-size: 0.98rem;
+    }
+
+    /* Feature Grid */
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 1.2rem;
+    }
+
+    .feature-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.5rem;
+      box-shadow: var(--shadow);
+      transition: transform 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+    }
+
+    .feature-card:hover {
+      transform: translateY(-3px);
+      border-color: var(--border-strong);
+      background: var(--bg-card-hover);
+    }
+
+    .feature-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, rgba(230, 194, 91, 0.18), rgba(157, 92, 255, 0.22));
+      border: 1px solid var(--border);
+      font-size: 1.25rem;
+      margin-bottom: 0.95rem;
+    }
+
+    .feature-card h3 {
+      margin: 0 0 0.5rem;
+      font-size: 1.08rem;
+      color: var(--gold-bright);
+    }
+
+    .feature-card p {
+      margin: 0;
+      font-size: 0.93rem;
+      color: var(--text-muted);
+    }
+
+    .tag-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-top: 0.85rem;
+    }
+
+    .tag {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      padding: 0.18rem 0.52rem;
+      border-radius: 6px;
+      background: rgba(230, 194, 91, 0.1);
+      border: 1px solid rgba(230, 194, 91, 0.24);
+      color: var(--gold);
+    }
+
+    /* Setup Tabs */
+    .tabs-shell {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+
+    .tab-bar {
+      display: flex;
+      flex-wrap: wrap;
+      background: rgba(9, 7, 17, 0.75);
+      border-bottom: 1px solid var(--border);
+      padding: 0.55rem;
+      gap: 0.45rem;
+    }
+
+    .tab-btn {
+      flex: 1 1 180px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      padding: 0.78rem 1rem;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--font-sans);
+      font-size: 0.94rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--text-main);
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: linear-gradient(135deg, rgba(230, 194, 91, 0.22), rgba(157, 92, 255, 0.22));
+      color: var(--gold-bright);
+      border-color: var(--border-strong);
+      box-shadow: 0 4px 18px rgba(230, 194, 91, 0.14);
+    }
+
+    .tab-panel {
+      display: none;
+      padding: 2rem;
+      animation: fadeIn 0.22s ease;
+    }
+
+    .tab-panel.active {
+      display: block;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .panel-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 1.8rem;
+      align-items: start;
+    }
+
+    .panel-title {
+      margin: 0 0 0.45rem;
+      font-size: 1.35rem;
+      color: var(--gold-bright);
+    }
+
+    .panel-lead {
+      margin: 0 0 1.25rem;
+      color: var(--text-muted);
+      font-size: 0.95rem;
+    }
+
+    .step-list {
+      margin: 0;
+      padding-left: 1.25rem;
+      color: var(--text-main);
+      font-size: 0.94rem;
+    }
+
+    .step-list li {
+      margin-bottom: 0.72rem;
+    }
+
+    .step-list strong {
+      color: var(--gold-bright);
+    }
+
+    .info-box {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 1.2rem;
+    }
+
+    .info-box h4 {
+      margin: 0 0 0.7rem;
+      font-size: 0.92rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--gold);
+    }
+
+    .info-box ul {
+      margin: 0;
+      padding-left: 1.1rem;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+    }
+
+    .info-box li {
+      margin-bottom: 0.45rem;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.86em;
+      background: rgba(230, 194, 91, 0.11);
+      color: var(--gold-bright);
+      padding: 0.12rem 0.38rem;
+      border-radius: 5px;
+    }
+
+    pre {
+      margin: 0.9rem 0 0;
+      padding: 0.95rem 1.05rem;
+      background: #08060f;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 8px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      color: #e9e4f5;
+      line-height: 1.55;
+    }
+
+    pre code {
+      background: none;
+      padding: 0;
+      color: inherit;
+    }
+
+    /* Changelog */
+    .changelog-list {
+      display: grid;
+      gap: 1.15rem;
+      max-width: 900px;
+      margin: 0 auto;
+    }
+
+    .release-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.45rem 1.65rem;
+      position: relative;
+    }
+
+    .release-card.latest {
+      border-color: var(--border-strong);
+      box-shadow: 0 0 32px rgba(230, 194, 91, 0.1);
+    }
+
+    .release-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .release-ver {
+      font-size: 1.15rem;
+      font-weight: 800;
+      color: var(--gold-bright);
+    }
+
+    .release-pill {
+      font-size: 0.74rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      padding: 0.22rem 0.62rem;
+      border-radius: 999px;
+      background: rgba(230, 194, 91, 0.18);
+      color: var(--gold-bright);
+      border: 1px solid var(--border-strong);
+    }
+
+    .release-card ul {
+      margin: 0;
+      padding-left: 1.2rem;
+      color: var(--text-muted);
+      font-size: 0.93rem;
+    }
+
+    .release-card li {
+      margin-bottom: 0.35rem;
+    }
+
+    /* Legal & Footer */
+    .legal-box {
+      background: rgba(20, 16, 36, 0.85);
+      border: 1px solid rgba(230, 194, 91, 0.3);
+      border-left: 4px solid var(--gold);
+      border-radius: var(--radius-sm);
+      padding: 1.4rem 1.6rem;
+      max-width: 900px;
+      margin: 0 auto;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+
+    .legal-box h3 {
+      margin: 0 0 0.5rem;
+      font-size: 1.02rem;
+      color: var(--gold-bright);
+    }
+
+    .legal-box p {
+      margin: 0.35rem 0;
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 2.2rem 0 3rem;
+      text-align: center;
+      color: var(--text-subtle);
+      font-size: 0.88rem;
+    }
+
+    footer .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 1.2rem;
+      margin-bottom: 0.8rem;
+    }
+
+    /* Responsive */
+    @media (max-width: 860px) {
+      .panel-grid {
+        grid-template-columns: 1fr;
+      }
+      .hero-stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 600px) {
+      .nav-links {
+        display: none;
+      }
+      .hero {
+        padding: 3.6rem 0 2.8rem;
+      }
+      .tab-panel {
+        padding: 1.25rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-star">&#9733;</span>
+        <span>JoJo: Eyes of Heaven PC Port</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="#setup">Setup Guides</a>
+        <a href="#changelog">Changelog</a>
+        <a href="#legal">Legal</a>
+        <a href="https://github.com/Huboui/JoJo-EoH-pc-port" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="container">
+        <div class="badge-row">
+          <span class="version-badge"><span class="version-dot"></span> Release v1.3.0</span>
+          <span class="platform-pill">Windows x64 &bull; ARM64 &bull; Linux &bull; Steam Deck</span>
+          <span class="platform-pill">Vulkan 1.3+ &bull; GPL v2.0</span>
+        </div>
+
+        <h1>JoJo's Bizarre Adventure: Eyes of Heaven — Standalone PC Port</h1>
+        <p class="hero-sub">
+          Play <strong>Eyes of Heaven</strong> on PC, Snapdragon X ARM laptops, and Steam Deck with
+          <strong>2v2 Steamworks P2P</strong>, optional <strong>60 FPS &amp; Ultrawide AOB patches</strong>,
+          <strong>Custom Texture Packs</strong>, <strong>Encrypted Trophies</strong>, and native
+          <strong>RecompLauncher</strong> integration.
+        </p>
+
+        <div class="cta-group">
+          <a class="btn btn-primary" href="https://github.com/Huboui/JoJo-EoH-pc-port/releases/latest" target="_blank" rel="noopener noreferrer">
+            &#11015; Download Latest Release (v1.3.0)
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/Huboui/JoJo-EoH-pc-port" target="_blank" rel="noopener noreferrer">
+            &#128187; View GitHub Repository
+          </a>
+        </div>
+
+        <div class="hero-stats">
+          <div class="stat-box">
+            <div class="stat-value">1v1 &amp; 2v2 P2P</div>
+            <div class="stat-label">Full-Mesh Steamworks SDR</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-value">60 FPS &amp; 21:9</div>
+            <div class="stat-label">Built-In AOB Runtime Patches</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-value">4 Regions + Any</div>
+            <div class="stat-label">EU / US / JP / Asia Auto-Detect</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-value">45 Trophies</div>
+            <div class="stat-label">Encrypted TRP &amp; Recomp Bridge</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Feature Highlights Grid -->
+    <section id="features">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">Highlights</span>
+          <h2>Engineered for Modern PC &amp; Handheld Play</h2>
+          <p>Every major subsystem has been tailored for stability, low-end scalability, and seamless multiplayer.</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="feature-icon">&#127760;</div>
+            <h3>2v2 Steam P2P + Nicknames &amp; Ping</h3>
+            <p>PSN matchmaking is translated natively into Steamworks full-mesh SDR (<code>10.0.0.1</code>&ndash;<code>10.0.0.4</code>). Public lobby searches show each host's Steam nickname and live ping bars, with instant room switching and Steam Overlay invites.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">&#9889;</div>
+            <h3>Optional 60 FPS &amp; Ultrawide AOB Patches</h3>
+            <p>Toggleable runtime Array-of-Bytes patches unlock smooth 60 FPS gameplay and native Ultrawide (21:9 &amp; 16:10) aspect ratios directly from <code>EoH_Launcher</code> alongside 720p&ndash;4K scaling and OptiScaler.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">&#128266;</div>
+            <h3>ATRAC9 &amp; Audio Queue Fixes</h3>
+            <p>Hardened <code>libSceAjm</code> ATRAC9 voice decoding and low-latency audio queue draining eliminate sound cut-outs, audio drift, and crackles across long story chapters and online sets.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">&#127918;</div>
+            <h3>Full Mouse + NumPad + Controller Support</h3>
+            <p>Bind any action to keyboard keys, NumPad (<code>kp0</code>&ndash;<code>kp9</code>, NumLock ON or OFF), mouse buttons, scroll wheel, or <strong>Mouse Camera &rarr; Right Stick</strong>. Dynamic in-game prompts render Steam Input, SDL3, or custom PC keycaps.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">&#127912;</div>
+            <h3>Custom Texture Packs</h3>
+            <p>Drop HD texture packs, character skins, or UI overhauls straight into <code>textures/&lt;CUSA*&gt;/</code> and toggle them in the launcher without repacking CPK archives.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">&#127758;</div>
+            <h3>Multi-Region Auto-Detection &amp; Language</h3>
+            <p>Automatically boots any Eyes of Heaven region dump and mounts extracted DLC folders, paired with a launcher Game Language selector.</p>
+            <div class="tag-list">
+              <span class="tag">CUSA04909 EU</span>
+              <span class="tag">CUSA03027 US</span>
+              <span class="tag">CUSA02631 JP</span>
+              <span class="tag">CUSA04897 Asia</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">&#127942;</div>
+            <h3>Encrypted Trophies &amp; Recomp Achievements</h3>
+            <p>Reads official encrypted <code>trophy00.trp</code> files across all regional NPWR caches, displays progress in the launcher Trophy Viewer, and bridges all 45 trophies (<code>trophy_1</code>..<code>trophy_45</code>) to RecompLauncher.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive OS / Device Setup Tabs -->
+    <section id="setup">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">Setup Guides</span>
+          <h2>Choose Your Operating System or Device</h2>
+          <p>Step-by-step instructions for Windows x64, Snapdragon X ARM laptops, Linux / Steam Deck, and RecompLauncher.</p>
+        </div>
+
+        <div class="tabs-shell">
+          <div class="tab-bar" role="tablist" aria-label="Operating system setup guides">
+            <button class="tab-btn" role="tab" id="tab-win64" aria-selected="true" aria-controls="panel-win64" data-tab="win64">
+              &#128187; Windows x64
+            </button>
+            <button class="tab-btn" role="tab" id="tab-arm64" aria-selected="false" aria-controls="panel-arm64" data-tab="arm64">
+              &#128241; Windows on ARM
+            </button>
+            <button class="tab-btn" role="tab" id="tab-linux" aria-selected="false" aria-controls="panel-linux" data-tab="linux">
+              &#128039; Linux / Steam Deck
+            </button>
+            <button class="tab-btn" role="tab" id="tab-recomp" aria-selected="false" aria-controls="panel-recomp" data-tab="recomp">
+              &#129513; RecompLauncher
+            </button>
+          </div>
+
+          <!-- Windows x64 Panel -->
+          <div class="tab-panel active" role="tabpanel" id="panel-win64" aria-labelledby="tab-win64">
+            <div class="panel-grid">
+              <div>
+                <h3 class="panel-title">Windows x64 (PC &amp; Gaming Laptops)</h3>
+                <p class="panel-lead">Best experience on Windows 10/11 64-bit with a Vulkan 1.3+ GPU (NVIDIA GTX 900+, AMD RX 400+, Intel Iris Xe / Arc).</p>
+                <ol class="step-list">
+                  <li>Extract <code>JoJo_EoH_PC_Release_Portable.zip</code> to a non-protected folder (e.g., <code>D:\Games\JoJo EoH\</code>).</li>
+                  <li>Place your legally dumped game files into <code>game_data/&lt;CUSA*&gt;/</code> (or drag your <code>.pkg</code> onto <code>pkg_extractor.exe</code>).</li>
+                  <li>Run <code>EoH_Launcher.exe</code> and pick <strong>Offline Mode (No Steam Needed)</strong> or open Steam for <strong>Online Mode (Steam P2P)</strong>.</li>
+                  <li>Configure <strong>60 FPS Mode</strong>, <strong>Ultrawide</strong>, <strong>Game Language</strong>, <strong>Custom Texture Packs</strong> (<code>textures/&lt;CUSA*&gt;/</code>), and <strong>OptiScaler</strong> (FSR 3.1 / XeSS / DLSS).</li>
+                  <li>In <strong>Controls</strong>, use Xbox/PS4/PS5 controllers out of the box (Spacewar Steam Input hijack disabled) or switch to <strong>Keyboard &amp; Mouse</strong> for Mouse Camera &amp; NumPad bindings.</li>
+                </ol>
+              </div>
+              <div class="info-box">
+                <h4>Key Files &amp; Paths</h4>
+                <ul>
+                  <li><code>EoH_Launcher.exe</code> &mdash; Fast Rust GUI (&lt;0.3s startup)</li>
+                  <li><code>EoH_Game.exe</code> &mdash; Specialized shadPS4 core</li>
+                  <li><code>optiscaler/</code> &mdash; Isolated FSR 3.1 / XeSS / DLSS DLLs</li>
+                  <li><code>textures/&lt;CUSA*&gt;/</code> &mdash; Custom HD texture packs</li>
+                  <li><code>%APPDATA%\shadPS4\</code> &mdash; Input profiles &amp; trophy cache</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- Windows on ARM Panel -->
+          <div class="tab-panel" role="tabpanel" id="panel-arm64" aria-labelledby="tab-arm64">
+            <div class="panel-grid">
+              <div>
+                <h3 class="panel-title">Windows on ARM (Snapdragon X Elite / Plus / X2)</h3>
+                <p class="panel-lead">Purpose-built Prism &amp; Qualcomm Adreno optimizations run automatically on first launch.</p>
+                <ol class="step-list">
+                  <li>Install <strong>Windows 11 24H2 or 25H2</strong> with Microsoft's <strong>Prism AVX/AVX2 emulation update</strong> so the PS4 guest <code>eboot.bin</code> runs smoothly.</li>
+                  <li>Update to the latest <strong>Qualcomm Adreno Vulkan 1.3+ drivers</strong> for your Snapdragon X device.</li>
+                  <li>Extract the portable release and place your dumped <code>game_data/&lt;CUSA*&gt;/</code> files.</li>
+                  <li>Launch <code>EoH_Launcher.exe</code> &mdash; ARM64 Prism hosts and Qualcomm Adreno GPUs (<code>0x5143</code>) are detected automatically.</li>
+                </ol>
+              </div>
+              <div class="info-box">
+                <h4>Automatic ARM / Adreno Safe Preset</h4>
+                <ul>
+                  <li><strong>SSE4.2 Host Wrapper:</strong> Host C++ code targets SSE4.2 instead of AVX2 for faster Prism translation.</li>
+                  <li><strong>720p + FSR 3.1 Default:</strong> Scales cleanly to panel resolution (DLSS/XeSS automatically hidden).</li>
+                  <li><strong>D16S8 Fallback:</strong> Seamlessly falls back to <code>D24_UNORM_S8_UINT</code> / <code>D32_SFLOAT_S8_UINT</code>.</li>
+                  <li><strong>TBDR / UBWC Safe:</strong> Disables costly linear render-target readbacks to keep Adreno bandwidth high.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- Linux / Steam Deck Panel -->
+          <div class="tab-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux">
+            <div class="panel-grid">
+              <div>
+                <h3 class="panel-title">Linux / SteamOS / Steam Deck</h3>
+                <p class="panel-lead">Native Linux binaries (<code>EoH_Launcher</code> + <code>EoH_Game</code>) with full Vulkan 1.3+ and Steam Deck glyph support.</p>
+                <ol class="step-list">
+                  <li>Ensure Vulkan 1.3+ drivers are installed: <strong>Mesa RADV</strong> (AMD / Steam Deck), <strong>Mesa ANV</strong> (Intel), or <strong>NVIDIA 550+ / Mesa NVK</strong>.</li>
+                  <li>Extract the Linux release alongside your dumped <code>game_data/&lt;CUSA*&gt;/</code> folder and mark binaries executable:</li>
+                </ol>
+                <pre><code>chmod +x EoH_Launcher EoH_Game
+./EoH_Launcher</code></pre>
+                <ol class="step-list" start="3" style="margin-top: 0.9rem;">
+                  <li><strong>Steam Deck:</strong> Add <code>EoH_Launcher</code> as a Non-Steam Game in Gaming Mode, select <code>720p (50%)</code> + AMD FSR, and enjoy native Steam Deck controller glyphs via Steam Input &amp; SDL3.</li>
+                  <li><strong>Proton Note:</strong> Native Linux is recommended for lowest overhead, though the Windows release also works under Proton Experimental if you want Windows OptiScaler DLLs.</li>
+                </ol>
+              </div>
+              <div class="info-box">
+                <h4>Linux Paths &amp; Tips</h4>
+                <ul>
+                  <li><code>~/.local/share/shadPS4/</code> &mdash; Saves, shaders &amp; config</li>
+                  <li><code>~/.local/share/shadPS4/input_config/</code> &mdash; Keybindings</li>
+                  <li><code>~/.local/share/shadPS4/trophy/&lt;NPWR*&gt;/</code> &mdash; Trophies</li>
+                  <li><code>./textures/&lt;CUSA*&gt;/</code> &mdash; Custom texture packs</li>
+                  <li>Keep <code>libsteam_api.so</code> &amp; <code>steam_appid.txt</code> next to <code>EoH_Game</code> for Online P2P.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- RecompLauncher Panel -->
+          <div class="tab-panel" role="tabpanel" id="panel-recomp" aria-labelledby="tab-recomp">
+            <div class="panel-grid">
+              <div>
+                <h3 class="panel-title">RecompLauncher Integration</h3>
+                <p class="panel-lead">One-click managed setup and native achievement popups powered by RecompLauncher.</p>
+                <ol class="step-list">
+                  <li>Open <strong>RecompLauncher</strong> and import the Eyes of Heaven profile from <code>recomp_profile/</code> (or run Easy Setup).</li>
+                  <li>Point Easy Setup to your dumped <code>game_data/&lt;CUSA*&gt;/</code> directory; RecompLauncher automatically manages saves, shader caches, and custom texture folders.</li>
+                  <li>Launch directly from RecompLauncher to receive native <strong>Recomp Achievements</strong> mapped across all 45 trophies (<code>trophy_1</code> through <code>trophy_45</code>).</li>
+                </ol>
+                <p style="margin-top: 1rem;">
+                  <a class="btn btn-secondary" href="https://github.com/Huboui/JoJo-EoH-pc-port/blob/main/docs/recomp-launcher.md" target="_blank" rel="noopener noreferrer">
+                    &#128214; Read Full RecompLauncher Guide (docs/recomp-launcher.md)
+                  </a>
+                </p>
+              </div>
+              <div class="info-box">
+                <h4>What RecompLauncher Manages</h4>
+                <ul>
+                  <li><strong>Easy Setup:</strong> Zero manual config editing required</li>
+                  <li><strong>Managed Data Folders:</strong> Clean separation of saves, caches &amp; mods</li>
+                  <li><strong>Native Achievements:</strong> Real-time unlock hooks for <code>trophy_1</code>..<code>trophy_45</code></li>
+                  <li><strong>Cross-Platform Ready:</strong> Works on Windows and Linux profiles</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Changelog Section -->
+    <section id="changelog">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">Release History</span>
+          <h2>Changelog</h2>
+          <p>Major milestones from the initial PC port release through v1.3.0.</p>
+        </div>
+
+        <div class="changelog-list">
+          <article class="release-card latest">
+            <div class="release-head">
+              <span class="release-ver">v1.3.0 &mdash; 60 FPS, Custom Textures, RecompLauncher &amp; Cross-Platform</span>
+              <span class="release-pill">Latest</span>
+            </div>
+            <ul>
+              <li>Added optional <strong>60 FPS Mode</strong> and <strong>Ultrawide</strong> AOB runtime patches toggleable in the launcher.</li>
+              <li>Added <strong>Custom Texture Packs</strong> support (<code>textures/&lt;CUSA*&gt;/</code>) and a launcher <strong>Game Language</strong> selector.</li>
+              <li>Fixed <strong>ATRAC9 (<code>libSceAjm</code>)</strong> decoding &amp; threading stability for crisp, uninterrupted audio.</li>
+              <li>Added native <strong>Linux / SteamOS / Steam Deck</strong> build targets, CI workflow, and XDG data path support.</li>
+              <li>Added <strong>Encrypted Trophy (<code>trophy00.trp</code>)</strong> support and <strong>RecompLauncher</strong> integration with native <code>trophy_1</code>..<code>trophy_45</code> achievements.</li>
+              <li>Launched the standalone <strong>GitHub Pages</strong> documentation site and full OS/device guides.</li>
+            </ul>
+          </article>
+
+          <article class="release-card">
+            <div class="release-head">
+              <span class="release-ver">v1.2.0 &mdash; 2v2 P2P Mesh, Mouse Camera, Audio Queue &amp; Xbox USB Fix</span>
+            </div>
+            <ul>
+              <li>Upgraded Steamworks P2P to a full 4-player <strong>2v2 mesh</strong> (<code>10.0.0.1</code>&ndash;<code>10.0.0.4</code>) with lobby nicknames, live ping bars, seamless room switching, and <code>response=4</code> invite fixes.</li>
+              <li>Added <strong>Mouse Camera &rarr; Right Stick</strong>, scroll wheel &amp; NumPad (<code>kp0</code>&ndash;<code>kp9</code>, NumLock on/off) bindings.</li>
+              <li>Fixed emulator audio queue backlog/stuttering and Xbox One/Series USB controller hijacking under Spacewar (AppID 480).</li>
+              <li>Added multi-region auto-detection (<code>CUSA04909</code>, <code>CUSA03027</code>, <code>CUSA02631</code>, <code>CUSA04897</code>, any <code>CUSA*</code>) and automatic DLC mounting.</li>
+            </ul>
+          </article>
+
+          <article class="release-card">
+            <div class="release-head">
+              <span class="release-ver">v1.1.0 &mdash; Fast Rust Launcher, Offline/Online Mode &amp; Windows on ARM64</span>
+            </div>
+            <ul>
+              <li>Replaced pre-game setup with lightweight native Rust GUI (<code>EoH_Launcher.exe</code>) featuring <strong>Offline Mode</strong> (no Steam required) and <strong>Online Mode</strong>.</li>
+              <li>Added real-time dynamic button prompts (Steam Input PNG glyphs, SDL3 offline icons, and custom PC Keyboard/Mouse keycaps).</li>
+              <li>Added <strong>Windows on ARM64 / Snapdragon X</strong> support (SSE4.2 host wrapper, Adreno Safe Preset, isolated OptiScaler FSR 3.1/XeSS/DLSS).</li>
+            </ul>
+          </article>
+
+          <article class="release-card">
+            <div class="release-head">
+              <span class="release-ver">v1.0.0 &mdash; Initial Standalone PC Port Release</span>
+            </div>
+            <ul>
+              <li>Initial specialized shadPS4 fork with native Steamworks P2P translation for <em>JoJo's Bizarre Adventure: Eyes of Heaven</em>.</li>
+              <li>Introduced Vulkan async shader caching, staging buffer defragmentation, dynamic render resolution scaling (720p&ndash;4K), and AMD FSR upscaling.</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Legal Disclaimer -->
+    <section id="legal">
+      <div class="container">
+        <div class="legal-box">
+          <h3>&#9878; Legal Disclaimer</h3>
+          <p>
+            <em>JoJo's Bizarre Adventure: Eyes of Heaven</em> is copyright &copy; <strong>Bandai Namco Entertainment Inc.</strong> and <strong>CyberConnect2 Co., Ltd.</strong>
+            <em>JoJo's Bizarre Adventure</em> is created by <strong>Hirohiko Araki / SHUEISHA Inc.</strong>
+          </p>
+          <p>
+            <strong>No copyrighted game files, Sony PlayStation firmware, encrypted keys, or game assets (<code>.pkg</code>, <code>.cpk</code>, <code>.xfbin</code>, <code>eboot.bin</code>) are distributed with this project.</strong>
+            You must provide your own legally dumped copy of the game. This project is an independent open-source compatibility and enhancement fork licensed under GPL v2.0 for educational and preservation purposes.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      <div class="footer-links">
+        <a href="https://github.com/Huboui/JoJo-EoH-pc-port" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+        <a href="https://github.com/Huboui/JoJo-EoH-pc-port/releases/latest" target="_blank" rel="noopener noreferrer">Latest Release</a>
+        <a href="https://github.com/Huboui/JoJo-EoH-pc-port/blob/main/docs/recomp-launcher.md" target="_blank" rel="noopener noreferrer">RecompLauncher Docs</a>
+        <a href="https://github.com/shadps4-emu/shadPS4" target="_blank" rel="noopener noreferrer">shadPS4 Project</a>
+      </div>
+      <p>JoJo: Eyes of Heaven PC Port &bull; Powered by shadPS4 &bull; Licensed under GPL v2.0</p>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const tabs = Array.from(document.querySelectorAll('.tab-btn[role="tab"]'));
+      const panels = Array.from(document.querySelectorAll('.tab-panel[role="tabpanel"]'));
+
+      function activateTab(tab) {
+        const target = tab.getAttribute('data-tab');
+        tabs.forEach(function (btn) {
+          const isSelected = btn === tab;
+          btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+          btn.setAttribute('tabindex', isSelected ? '0' : '-1');
+        });
+        panels.forEach(function (panel) {
+          panel.classList.toggle('active', panel.id === 'panel-' + target);
+        });
+      }
+
+      tabs.forEach(function (tab, index) {
+        tab.addEventListener('click', function () {
+          activateTab(tab);
+        });
+        tab.addEventListener('keydown', function (e) {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const nextIndex = e.key === 'ArrowRight'
+              ? (index + 1) % tabs.length
+              : (index - 1 + tabs.length) % tabs.length;
+            tabs[nextIndex].focus();
+            activateTab(tabs[nextIndex]);
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

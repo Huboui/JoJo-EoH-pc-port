@@ -5,7 +5,6 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
-#include <thread>
 #include <SDL3/SDL_audio.h>
 #include <SDL3/SDL_hints.h>
 
@@ -31,11 +30,9 @@ constexpr float INV_VOLUME_0DB = 1.0f / VOLUME_0DB;
 constexpr float VOLUME_EPSILON = 0.001f;
 // Timing constants
 constexpr u64 VOLUME_CHECK_INTERVAL_US = 50000; // Check every 50ms
-constexpr u64 MIN_SLEEP_THRESHOLD_US = 10;
-constexpr u64 TIMING_RESYNC_THRESHOLD_US = 100000; // Resync if >100ms behind
 
-// Queue management
-constexpr u32 QUEUE_MULTIPLIER = 4;
+// Queue management: cap queued audio latency to ~100ms so stale buffers never pile up
+constexpr u32 MAX_QUEUE_LATENCY_MS = 100;
 // Memory alignment for SIMD
 constexpr size_t AUDIO_BUFFER_ALIGNMENT = 32;
 
@@ -58,8 +55,7 @@ enum ChannelPos : u8 {
 class SDLPortBackend : public PortBackend {
 public:
     explicit SDLPortBackend(const PortOut& port)
-        : frame_size(port.format_info.FrameSize()), guest_buffer_size(port.BufferSize()),
-          buffer_frames(port.buffer_frames), sample_rate(port.sample_rate),
+        : buffer_frames(port.buffer_frames), sample_rate(port.sample_rate),
           num_channels(port.format_info.num_channels), is_float(port.format_info.is_float),
           is_std(port.format_info.is_std), channel_layout(port.format_info.channel_layout) {
 
@@ -84,11 +80,9 @@ public:
         UpdateVolumeIfChanged();
         const u64 current_time = Kernel::sceKernelGetProcessTime();
         convert(ptr, internal_buffer, buffer_frames, nullptr);
-        HandleTiming(current_time);
 
-        if ((output_count++ & 0xF) == 0) { // Check every 16 outputs
-            ManageAudioQueue();
-        }
+        // Enforce low-latency queue cap on every output call (AudioOutputThread paces intervals).
+        ManageAudioQueue();
 
         if (!SDL_PutAudioStreamData(stream, internal_buffer, internal_buffer_size)) [[unlikely]] {
             LOG_ERROR(Lib_AudioOut, "Failed to output to SDL audio stream: {}", SDL_GetError());
@@ -136,9 +130,6 @@ public:
 
 private:
     bool Initialize(OrbisAudioOutPort type) {
-        // Calculate timing parameters
-        period_us = (1000000ULL * buffer_frames + sample_rate / 2) / sample_rate;
-
         // Allocate aligned internal buffer for SIMD operations
         internal_buffer_size = buffer_frames * sizeof(float) * num_channels;
 
@@ -216,42 +207,13 @@ private:
         }
     }
 
-    void HandleTiming(u64 current_time) {
-        if (next_output_time == 0) [[unlikely]] {
-            // First output - set initial timing
-            next_output_time = current_time + period_us;
-            return;
-        }
-
-        const s64 time_diff = static_cast<s64>(current_time - next_output_time);
-
-        if (time_diff > static_cast<s64>(TIMING_RESYNC_THRESHOLD_US)) [[unlikely]] {
-            // We're far behind - resync
-            next_output_time = current_time + period_us;
-        } else if (time_diff < 0) {
-            // We're ahead of schedule - wait
-            const u64 time_to_wait = static_cast<u64>(-time_diff);
-            next_output_time += period_us;
-
-            if (time_to_wait > MIN_SLEEP_THRESHOLD_US) {
-                // Sleep for most of the wait period
-                const u64 sleep_duration = time_to_wait - MIN_SLEEP_THRESHOLD_US;
-                std::this_thread::sleep_for(std::chrono::microseconds(sleep_duration));
-            }
-        } else {
-            // Slightly behind or on time - just advance
-            next_output_time += period_us;
-        }
-    }
-
     void ManageAudioQueue() {
-        const auto queued = SDL_GetAudioStreamQueued(stream);
+        const int queued = SDL_GetAudioStreamQueued(stream);
 
-        if (queued >= queue_threshold) [[unlikely]] {
-            LOG_DEBUG(Lib_AudioOut, "Clearing backed up audio queue ({} >= {})", queued,
+        if (queued > 0 && static_cast<u32>(queued) >= queue_threshold) [[unlikely]] {
+            LOG_DEBUG(Lib_AudioOut, "Clearing backed up audio queue ({} >= {} bytes)", queued,
                       queue_threshold);
             SDL_ClearAudioStream(stream);
-            CalculateQueueThreshold();
         }
     }
 
@@ -485,19 +447,16 @@ private:
             return;
         }
 
-        SDL_AudioSpec discard;
-        int sdl_buffer_frames = 0;
+        const u32 out_channels = ps4_downmix ? 2u : num_channels;
+        const u32 stream_bytes_per_sec = sample_rate * sizeof(float) * out_channels;
+        const u32 latency_cap_bytes = static_cast<u32>(
+            (static_cast<u64>(stream_bytes_per_sec) * MAX_QUEUE_LATENCY_MS) / 1000ULL);
+        // Always allow at least 2 full output buffers so normal double-buffered playback
+        // never triggers a flush.
+        queue_threshold = std::max(latency_cap_bytes, internal_buffer_size * 2);
 
-        if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream), &discard,
-                                      &sdl_buffer_frames)) {
-            LOG_WARNING(Lib_AudioOut, "Failed to get SDL buffer size: {}", SDL_GetError());
-        }
-
-        const u32 sdl_buffer_size = sdl_buffer_frames * sizeof(float) * num_channels;
-        queue_threshold = std::max(guest_buffer_size, sdl_buffer_size) * QUEUE_MULTIPLIER;
-
-        LOG_DEBUG(Lib_AudioOut, "Audio queue threshold: {} bytes (SDL buffer: {} frames)",
-                  queue_threshold, sdl_buffer_frames);
+        LOG_DEBUG(Lib_AudioOut, "Audio queue threshold: {} bytes (~{} ms, {} ch)", queue_threshold,
+                  MAX_QUEUE_LATENCY_MS, out_channels);
     }
 
     using ConverterFunc = void (*)(const void* src, void* dst, u32 frames, const float* volumes);
@@ -623,8 +582,6 @@ private:
     }
 
     // Audio format parameters
-    const u32 frame_size;
-    const u32 guest_buffer_size;
     const u32 buffer_frames;
     const u32 sample_rate;
     const u32 num_channels;
@@ -634,11 +591,8 @@ private:
     bool ps4_downmix{false};
     const std::array<int, 8> channel_layout;
 
-    alignas(64) u64 period_us{0};
     alignas(64) std::atomic<u64> last_output_time{0};
-    u64 next_output_time{0};
     u64 last_volume_check_time{0};
-    u32 output_count{0};
 
     // Buffers
     u32 internal_buffer_size{0};

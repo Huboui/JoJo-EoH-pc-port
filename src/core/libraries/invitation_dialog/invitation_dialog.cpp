@@ -171,14 +171,24 @@ sceInvitationDialogOpenA(const OrbisInvitationDialogParamA* param) {
                 g_state.account_ids.push_back(addr.accountIds[i]);
             }
         }
-        LOG_INFO(Lib_InvitationDialog, "OpenA(SEND) user={} sessionId='{}' recipients={}",
-                 param->userId, g_state.session_id, g_state.account_ids.size());
         if (Libraries::Network::SteamworksHLE::Instance().IsActive()) {
-            Libraries::Network::SteamworksHLE::Instance().OpenInviteOverlay();
+            auto& steam = Libraries::Network::SteamworksHLE::Instance();
+            if (g_state.session_id.empty()) {
+                g_state.session_id = steam.GetCurrentSessionId();
+            } else {
+                steam.SetCurrentSessionId(g_state.session_id);
+            }
+            LOG_INFO(Lib_InvitationDialog,
+                     "OpenA(SEND) user={} resolved sessionId='{}' lobby={} recipients={}",
+                     param->userId, g_state.session_id, steam.GetCurrentLobbyId(),
+                     g_state.account_ids.size());
+            steam.OpenInviteOverlay();
             g_state.result = Libraries::CommonDialog::Result::OK;
             g_status = Libraries::CommonDialog::Status::FINISHED;
             return Libraries::CommonDialog::Error::OK;
         }
+        LOG_INFO(Lib_InvitationDialog, "OpenA(SEND) user={} sessionId='{}' recipients={}",
+                 param->userId, g_state.session_id, g_state.account_ids.size());
     } else {
         g_state.recv_invitations =
             Libraries::Np::NpHandler::GetInstance().GetPendingInvitations(param->userId);
@@ -288,14 +298,24 @@ sceInvitationDialogOpen(const OrbisInvitationDialogParam* param) {
                 g_state.online_ids.assign(addr.onlineIds, addr.onlineIds + count);
             }
         }
-        LOG_INFO(Lib_InvitationDialog, "Open(SEND) user={} sessionId='{}' recipients={}",
-                 param->userId, g_state.session_id, g_state.online_ids.size());
         if (Libraries::Network::SteamworksHLE::Instance().IsActive()) {
-            Libraries::Network::SteamworksHLE::Instance().OpenInviteOverlay();
+            auto& steam = Libraries::Network::SteamworksHLE::Instance();
+            if (g_state.session_id.empty()) {
+                g_state.session_id = steam.GetCurrentSessionId();
+            } else {
+                steam.SetCurrentSessionId(g_state.session_id);
+            }
+            LOG_INFO(Lib_InvitationDialog,
+                     "Open(SEND) user={} resolved sessionId='{}' lobby={} recipients={}",
+                     param->userId, g_state.session_id, steam.GetCurrentLobbyId(),
+                     g_state.online_ids.size());
+            steam.OpenInviteOverlay();
             g_state.result = Libraries::CommonDialog::Result::OK;
             g_status = Libraries::CommonDialog::Status::FINISHED;
             return Libraries::CommonDialog::Error::OK;
         }
+        LOG_INFO(Lib_InvitationDialog, "Open(SEND) user={} sessionId='{}' recipients={}",
+                 param->userId, g_state.session_id, g_state.online_ids.size());
     } else {
         auto pend = Libraries::Np::NpHandler::GetInstance().GetPendingInvitations(param->userId);
         g_state.recv_invitations = std::move(pend);

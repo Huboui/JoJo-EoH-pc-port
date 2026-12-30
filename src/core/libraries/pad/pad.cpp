@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <optional>
 
 namespace Libraries::Pad {
@@ -474,10 +475,10 @@ int PS4_SYSV_ABI scePadRead(s32 handle, OrbisPadData* pData, s32 num) {
     auto& controller = *controller_ptr;
 
     if (controller.m_sdl_gamepad == nullptr) {
-        static u64 s_last_hotplug = 0;
-        u64 now = SDL_GetTicks();
-        if (now - s_last_hotplug > 500) {
-            s_last_hotplug = now;
+        static std::atomic<u64> s_last_hotplug{0};
+        const u64 now = SDL_GetTicks();
+        u64 prev = s_last_hotplug.load(std::memory_order_relaxed);
+        if (now - prev > 1000 && s_last_hotplug.compare_exchange_strong(prev, now)) {
             Common::Singleton<GameControllers>::Instance()->TryOpenSDLControllers();
         }
     }

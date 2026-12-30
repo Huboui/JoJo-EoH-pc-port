@@ -1027,6 +1027,8 @@ set(CORE src/core/aerolib/stubs.cpp
          src/core/emulator_state.h
          src/core/emulator_settings.cpp
          src/core/emulator_settings.h
+         src/core/recomp_launcher.cpp
+         src/core/recomp_launcher.h
          src/core/user_manager.cpp
          src/core/user_manager.h
          src/core/user_settings.cpp
@@ -1232,6 +1234,8 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/renderer_vulkan/host_passes/pp_pass.h
                src/video_core/texture_cache/blit_helper.cpp
                src/video_core/texture_cache/blit_helper.h
+               src/video_core/texture_cache/custom_texture_replacer.cpp
+               src/video_core/texture_cache/custom_texture_replacer.h
                src/video_core/texture_cache/host_compatibility.cpp
                src/video_core/texture_cache/host_compatibility.h
                src/video_core/texture_cache/image.cpp
@@ -1306,6 +1310,8 @@ set(INPUT src/input/controller.cpp
 
 set(EMULATOR src/emulator.cpp
              src/emulator.h
+             src/launcher/jojo_patches.cpp
+             src/launcher/jojo_patches.h
              src/sdl_window.h
              src/sdl_window.cpp
 )
@@ -1501,6 +1507,31 @@ if (WIN32)
         endif()
     else()
         target_link_options(shadps4 PRIVATE -Wl,--image-base=0x700000000000)
+    endif()
+else()
+    if (UNIX AND NOT APPLE AND
+        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/steamworks/libsteam_api.so" AND
+        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/steamworks/public/steam/steam_api.h")
+        message(STATUS "Steamworks Linux SDK found: linking third_party/steamworks/libsteam_api.so")
+        target_include_directories(shadps4 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/steamworks/public")
+        target_link_libraries(shadps4 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/steamworks/libsteam_api.so")
+        set_property(TARGET shadps4 APPEND PROPERTY BUILD_RPATH "$ORIGIN")
+        set_property(TARGET shadps4 APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
+        add_custom_command(TARGET shadps4 POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/steamworks/libsteam_api.so"
+            $<TARGET_FILE_DIR:shadps4>
+        )
+        if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/steam_appid.txt")
+            add_custom_command(TARGET shadps4 POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/steam_appid.txt"
+                $<TARGET_FILE_DIR:shadps4>
+            )
+        endif()
+    else()
+        message(STATUS "Steamworks SDK runtime not bundled for this platform; compiling with EOH_NO_STEAMWORKS_SDK=1")
+        target_compile_definitions(shadps4 PRIVATE EOH_NO_STEAMWORKS_SDK=1)
     endif()
 endif()
 

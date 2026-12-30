@@ -40,6 +40,11 @@
 #include "core/libraries/keyboard/keyboard.h"
 #include "core/libraries/mouse/sdl_mouse.h"
 
+namespace Input {
+extern int mouse_joystick_binding;
+extern MouseMode mouse_mode;
+} // namespace Input
+
 CMRC_DECLARE(res);
 
 namespace Frontend {
@@ -195,6 +200,12 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
     // input handler init-s
     Input::ControllerOutput::LinkJoystickAxes();
     Input::ParseInputConfig(std::string(Common::ElfInfo::Instance().GameSerial()));
+    if (Input::mouse_joystick_binding != 0) {
+        const bool enabled = Input::ToggleMouseModeTo(Input::MouseMode::Joystick);
+        SDL_SetWindowRelativeMouseMode(window, enabled);
+        LOG_INFO(Input, "Mouse camera (mouse_to_joystick={}) auto-enabled; press F7 to toggle.",
+                 Input::mouse_joystick_binding);
+    }
 
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 }
@@ -246,6 +257,19 @@ void WindowSDL::WaitEvent() {
     case SDL_EVENT_WINDOW_EXPOSED:
         is_shown = event.type == SDL_EVENT_WINDOW_EXPOSED;
         OnResize();
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        if (Input::mouse_mode == Input::MouseMode::Joystick ||
+            Input::mouse_mode == Input::MouseMode::Gyro) {
+            SDL_SetWindowRelativeMouseMode(window, false);
+        }
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        if (Input::mouse_mode == Input::MouseMode::Joystick ||
+            Input::mouse_mode == Input::MouseMode::Gyro) {
+            SDL_GetRelativeMouseState(nullptr, nullptr);
+            SDL_SetWindowRelativeMouseMode(window, true);
+        }
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -307,6 +331,10 @@ void WindowSDL::WaitEvent() {
         break;
     case SDL_EVENT_RELOAD_INPUTS:
         Input::ParseInputConfig(std::string(Common::ElfInfo::Instance().GameSerial()));
+        if (Input::mouse_joystick_binding == 0 && Input::mouse_mode == Input::MouseMode::Joystick) {
+            Input::ToggleMouseModeTo(Input::MouseMode::Joystick);
+            SDL_SetWindowRelativeMouseMode(this->GetSDLWindow(), false);
+        }
         break;
     case SDL_EVENT_MOUSE_TO_JOYSTICK:
         SDL_SetWindowRelativeMouseMode(this->GetSDLWindow(),
@@ -417,7 +445,8 @@ void WindowSDL::OnKeyboardMouseInput(const SDL_Event* event) {
         }
     }
 
-    if (event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+    if (event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+        event->type == SDL_EVENT_MOUSE_WHEEL) {
         Input::GlyphManager::Instance().NotifyKeyboardMouseInput();
     }
 

@@ -15,9 +15,11 @@
 #include <unordered_map>
 #include <vector>
 
+#ifndef EOH_NO_STEAMWORKS_SDK
 #include "steam/isteamnetworkingmessages.h"
 #include "steam/isteamnetworkingutils.h"
 #include "steam/steam_api.h"
+#endif
 
 namespace Libraries::Network {
 
@@ -48,14 +50,15 @@ struct SteamRoomMetadata {
     uint32_t server_id = 1;
     uint32_t world_id = 65537; // 0x10001 default EoH world
     uint32_t ps4_lobby_id = 0;
-    uint16_t max_slots = 2;
-    uint16_t public_slots = 2;
+    uint16_t max_slots = 4;
+    uint16_t public_slots = 4;
     uint16_t private_slots = 0;
     uint32_t flags = 0;
     uint64_t passwd_slot_mask = 0;
     uint64_t owner_steam_id = 0;
     std::string owner_online_id;
     std::string session_id;
+    uint32_t ping_ms = 25;
     std::vector<SteamRoomIntAttr> ext_search_ints;
     std::vector<SteamRoomBinAttr> ext_search_bins;
     std::vector<SteamRoomBinAttr> ext_bins;
@@ -130,7 +133,11 @@ public:
     bool JoinLobby(uint64_t steamIdLobby);
 
     uint64_t GetCurrentLobbyId() const { return m_currentLobbyId.load(std::memory_order_acquire); }
+    uint64_t GetLobbyOwnerSteamId() const;
+    bool IsLobbyOwner() const;
+    std::vector<std::pair<uint64_t, std::string>> GetLobbyMembers() const;
     std::string GetCurrentSessionId() const;
+    void SetCurrentSessionId(const std::string& sessionId);
     std::optional<SteamRoomMetadata> GetCurrentRoomSnapshot() const;
     std::optional<SteamRoomMetadata> GetLobbyMetadataSnapshot(uint64_t lobbyId) const;
 
@@ -163,14 +170,16 @@ public:
     std::string GetLocalVirtualIpString() const;
     uint32_t GetActivePeerIp() const;
     uint32_t RegisterPeer(uint64_t steamId, uint8_t preferredHostOctet = 0);
+    void UnregisterPeer(uint64_t steamId);
     uint64_t GetSteamIdFromIp(uint32_t ipNbo) const;
     uint32_t GetIpFromSteamId(uint64_t steamId) const;
+    uint32_t GetPeerIpByName(const std::string& onlineId) const;
     uint32_t GetPeerPingUs(uint64_t steamId) const;
     uint32_t GetPeerPingUsByIp(uint32_t ipNbo) const;
 
     // Valve Steam Datagram Relay (SDR) P2P Transport — Channel 0 (UnreliableNoDelay game packets)
-    int SendTo(const void* buf, size_t len, uint32_t destIpNbo, uint16_t destPortHost);
-    int RecvFrom(void* buf, size_t len, uint32_t* srcIpNbo, uint16_t* srcPortHost);
+    int SendTo(const void* buf, size_t len, uint32_t destIpNbo, uint16_t destPortHost, int channel = 0);
+    int RecvFrom(void* buf, size_t len, uint32_t* srcIpNbo, uint16_t* srcPortHost, int channel = 0);
 
     // Online Profile (ISteamUserStats + ISteamRemoteStorage + local user_save/online_profile.json)
     void LoadOnlineProfile();
@@ -198,9 +207,13 @@ private:
     void ProcessPendingDeadlines();
     void DrainControlChannel();
     void PublishRoomMetadataToSteamLocked();
+    void PublishMyMemberDataToSteamLocked();
+#ifndef EOH_NO_STEAMWORKS_SDK
     SteamRoomMetadata ReadLobbyMetadataFromSteam(CSteamID lobbyId) const;
-    void RefreshMembersFromSteamLobbyLocked(CSteamID lobbyId);
+    void RefreshMembersFromSteamLobbyLocked(CSteamID lobbyId, uint64_t excludeSteamId = 0);
+#endif
     void AcceptPeerP2PSession(uint64_t steamId);
+    void EstablishMeshSessions(const std::vector<SteamRoomMember>& members);
 
     // Serialization helpers for Steam Lobby Data
     static std::string EncodeHex(const std::vector<uint8_t>& bytes);
@@ -210,6 +223,7 @@ private:
     static std::string EncodeBinAttrs(const std::vector<SteamRoomBinAttr>& attrs);
     static std::vector<SteamRoomBinAttr> DecodeBinAttrs(const std::string& str);
 
+#ifndef EOH_NO_STEAMWORKS_SDK
     // Steamworks CallResults
     CCallResult<SteamworksHLE, LobbyCreated_t> m_lobbyCreatedCallResult;
     CCallResult<SteamworksHLE, LobbyEnter_t> m_lobbyEnterCallResult;
@@ -225,6 +239,7 @@ private:
     STEAM_CALLBACK(SteamworksHLE, OnLobbyDataUpdate, LobbyDataUpdate_t);
     STEAM_CALLBACK(SteamworksHLE, OnSessionRequest, SteamNetworkingMessagesSessionRequest_t);
     STEAM_CALLBACK(SteamworksHLE, OnSessionFailed, SteamNetworkingMessagesSessionFailed_t);
+#endif
 
     std::atomic<bool> m_offlineMode{false};
     std::atomic<bool> m_initialized{false};
@@ -256,12 +271,18 @@ private:
     MemberEventHook m_onMemberLeft;
     RoomMessageHook m_onRoomMessage;
     InviteHook m_onInviteAccepted;
+    bool m_hasPendingInviteDelivery{false};
+    uint64_t m_pendingInviteLobbyId{0};
+    std::string m_pendingInviteSessionId;
+    std::string m_pendingInviteOwnerName;
+    uint64_t m_pendingInviteOwnerSid{0};
 
     mutable std::mutex m_peerMutex;
     uint32_t m_localVirtualIp{0};
     uint32_t m_nextPeerIpIndex{2};
     std::unordered_map<uint32_t, uint64_t> m_ipToSteamId;
     std::unordered_map<uint64_t, uint32_t> m_steamIdToIp;
+    std::unordered_map<std::string, uint64_t> m_nameToSteamId;
     uint64_t m_lastPeerSteamId{0};
 
     mutable std::mutex m_profileMutex;

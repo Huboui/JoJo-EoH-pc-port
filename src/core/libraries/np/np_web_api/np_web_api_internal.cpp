@@ -21,6 +21,168 @@
 
 namespace Libraries::Np::NpWebApi {
 
+static std::string HleToHex(const void* data, size_t size) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    const auto* bytes = static_cast<const u8*>(data);
+    std::string out;
+    out.reserve(size * 2);
+    for (size_t i = 0; i < size; ++i) {
+        out.push_back(kHex[(bytes[i] >> 4) & 0xF]);
+        out.push_back(kHex[bytes[i] & 0xF]);
+    }
+    return out;
+}
+
+static std::string HleFromHex(std::string_view hex) {
+    auto nib = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    std::string out;
+    out.reserve(hex.size() / 2);
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+        const int hi = nib(hex[i]);
+        const int lo = nib(hex[i + 1]);
+        if (hi < 0 || lo < 0) break;
+        out.push_back(static_cast<char>((hi << 4) | lo));
+    }
+    return out;
+}
+
+static std::string HleToLower(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return out;
+}
+
+static std::mutex g_hle_session_mutex;
+static uint64_t g_hle_session_lobby_id = 0;
+static std::string g_hle_session_data_hex;
+static std::string g_hle_changeable_data_hex;
+
+static void ClearHleSessionCache() {
+    std::lock_guard lk(g_hle_session_mutex);
+    g_hle_session_lobby_id = 0;
+    g_hle_session_data_hex.clear();
+    g_hle_changeable_data_hex.clear();
+}
+
+static void SyncHleSessionCacheLobby(uint64_t currentLobbyId) {
+    std::lock_guard lk(g_hle_session_mutex);
+    if (g_hle_session_lobby_id != currentLobbyId) {
+        g_hle_session_lobby_id = currentLobbyId;
+        g_hle_session_data_hex.clear();
+        g_hle_changeable_data_hex.clear();
+    }
+}
+
+static void ExtractSessionMultipartData(const std::string& contentType, const void* pData,
+                                        u64 dataSize, uint64_t lobbyId) {
+    if (!pData || dataSize == 0) {
+        return;
+    }
+    std::string_view body(static_cast<const char*>(pData), static_cast<size_t>(dataSize));
+    std::string boundary;
+    const std::string ctLower = HleToLower(contentType);
+    if (auto pos = ctLower.find("boundary="); pos != std::string::npos) {
+        boundary = contentType.substr(pos + 9);
+        if (auto semi = boundary.find(';'); semi != std::string::npos) {
+            boundary.resize(semi);
+        }
+        while (!boundary.empty() && (boundary.front() == '"' || boundary.front() == ' ')) {
+            boundary.erase(boundary.begin());
+        }
+        while (!boundary.empty() && (boundary.back() == '"' || boundary.back() == ' ')) {
+            boundary.pop_back();
+        }
+    }
+    if (boundary.empty() && body.size() >= 4 && body.substr(0, 2) == "--") {
+        auto nl = body.find('\n');
+        if (nl != std::string_view::npos) {
+            size_t end = nl;
+            if (end > 0 && body[end - 1] == '\r') --end;
+            boundary = std::string(body.substr(2, end - 2));
+        }
+    }
+    if (boundary.empty()) {
+        LOG_INFO(Lib_NpWebApi, "[HLE WebAPI] POST /v1/sessions body not multipart (size={})",
+                 dataSize);
+        return;
+    }
+
+    const std::string delim = "--" + boundary;
+    size_t pos = body.find(delim);
+    int partIdx = 0;
+    while (pos != std::string_view::npos) {
+        pos += delim.size();
+        if (pos + 2 <= body.size() && body.substr(pos, 2) == "--") {
+            break;
+        }
+        if (pos < body.size() && body[pos] == '\r') ++pos;
+        if (pos < body.size() && body[pos] == '\n') ++pos;
+
+        const size_t nextDelim = body.find(delim, pos);
+        if (nextDelim == std::string_view::npos) {
+            break;
+        }
+        std::string_view part = body.substr(pos, nextDelim - pos);
+        if (part.size() >= 2 && part.substr(part.size() - 2) == "\r\n") {
+            part.remove_suffix(2);
+        } else if (!part.empty() && part.back() == '\n') {
+            part.remove_suffix(1);
+        }
+
+        size_t hdrEnd = part.find("\r\n\r\n");
+        size_t sepLen = 4;
+        if (hdrEnd == std::string_view::npos) {
+            hdrEnd = part.find("\n\n");
+            sepLen = 2;
+        }
+        if (hdrEnd != std::string_view::npos) {
+            const std::string headersLower = HleToLower(part.substr(0, hdrEnd));
+            const std::string_view partData = part.substr(hdrEnd + sepLen);
+            const bool isChangeable =
+                headersLower.find("changeable-session-data") != std::string::npos;
+            const bool isSessionData =
+                !isChangeable &&
+                (headersLower.find("session-data") != std::string::npos ||
+                 (headersLower.find("application/octet-stream") != std::string::npos &&
+                  headersLower.find("session-image") == std::string::npos));
+            const bool isSessionReq = headersLower.find("session-request") != std::string::npos;
+            LOG_INFO(Lib_NpWebApi,
+                     "[HLE WebAPI] multipart part[{}]: size={} isReq={} isData={} isChg={}",
+                     partIdx, partData.size(), isSessionReq, isSessionData, isChangeable);
+            if (isSessionData && !partData.empty() && partData.size() <= 4000) {
+                const std::string hex = HleToHex(partData.data(), partData.size());
+                {
+                    std::lock_guard lk(g_hle_session_mutex);
+                    g_hle_session_lobby_id = lobbyId;
+                    g_hle_session_data_hex = hex;
+                }
+                Libraries::Network::SteamworksHLE::Instance().SetLobbyData("ps4_session_data", hex);
+                LOG_INFO(Lib_NpWebApi,
+                         "[HLE WebAPI] Stored session-data ({} bytes) in Steam lobby",
+                         partData.size());
+            } else if (isChangeable && !partData.empty() && partData.size() <= 4000) {
+                const std::string hex = HleToHex(partData.data(), partData.size());
+                {
+                    std::lock_guard lk(g_hle_session_mutex);
+                    g_hle_session_lobby_id = lobbyId;
+                    g_hle_changeable_data_hex = hex;
+                }
+                Libraries::Network::SteamworksHLE::Instance().SetLobbyData("ps4_changeable_data",
+                                                                           hex);
+            }
+        }
+        ++partIdx;
+        pos = nextDelim;
+    }
+}
+
 static std::string BuildSessionMembersJson(const std::string& fallbackId) {
     auto snap = Libraries::Network::SteamworksHLE::Instance().GetCurrentRoomSnapshot();
     if (!snap || snap->members.empty()) {
@@ -41,8 +203,9 @@ static std::string BuildSessionObjectJson(const std::string& sid, const std::str
     auto snap = Libraries::Network::SteamworksHLE::Instance().GetCurrentRoomSnapshot();
     const std::string creatorId =
         (snap && !snap->owner_online_id.empty()) ? snap->owner_online_id : myId;
-    const int maxUsers = (snap && snap->max_slots >= 2) ? static_cast<int>(snap->max_slots) : 2;
-    const int memberCount = (snap && !snap->members.empty()) ? static_cast<int>(snap->members.size()) : 1;
+    const int maxUsers = (snap && snap->max_slots >= 2) ? static_cast<int>(snap->max_slots) : 4;
+    const int memberCount =
+        (snap && !snap->members.empty()) ? static_cast<int>(snap->members.size()) : 1;
     const std::string membersJson = BuildSessionMembersJson(myId);
 
     return "{\"sessionId\":\"" + sid + "\","
@@ -60,7 +223,8 @@ static std::string BuildSessionObjectJson(const std::string& sid, const std::str
            "\"friends\":[]}";
 }
 
-static void ProcessHleWebApiRequest(OrbisNpWebApiRequest* request, const void* /*pData*/, u64 /*dataSize*/) {
+static void ProcessHleWebApiRequest(OrbisNpWebApiRequest* request, const void* pData,
+                                    u64 dataSize) {
     request->is_hle = true;
     request->hle_read_offset = 0;
     request->hle_http_status = 200;
@@ -71,14 +235,17 @@ static void ProcessHleWebApiRequest(OrbisNpWebApiRequest* request, const void* /
 
     auto& steam = Libraries::Network::SteamworksHLE::Instance();
     const std::string myId = steam.GetMyPersonaName();
+    const uint64_t lobbyId = steam.GetCurrentLobbyId();
+    SyncHleSessionCacheLobby(lobbyId);
 
-    LOG_INFO(Lib_NpWebApi, "[HLE WebAPI] group='{}' path='{}' method={}", group, path,
-             static_cast<int>(method));
+    LOG_INFO(Lib_NpWebApi, "[HLE WebAPI] group='{}' path='{}' method={} dataSize={}", group, path,
+             static_cast<int>(method), dataSize);
 
     if (method == ORBIS_NP_WEBAPI_HTTP_METHOD_DELETE) {
         request->hle_http_status = 204;
         request->hle_response_body.clear();
         if (group == "sessionInvitation" && path.find("/sessions/") != std::string::npos) {
+            ClearHleSessionCache();
             steam.ClearRichPresenceConnect();
             steam.SetRichPresenceStatus("In Menus", 0);
         }
@@ -86,31 +253,89 @@ static void ProcessHleWebApiRequest(OrbisNpWebApiRequest* request, const void* /
     }
 
     if (method == ORBIS_NP_WEBAPI_HTTP_METHOD_PUT) {
+        if (group == "sessionInvitation" && pData && dataSize > 0 && dataSize <= 4000) {
+            const std::string pathLower = HleToLower(path);
+            if (pathLower.find("changeablesessiondata") != std::string::npos) {
+                const std::string hex = HleToHex(pData, static_cast<size_t>(dataSize));
+                {
+                    std::lock_guard lk(g_hle_session_mutex);
+                    g_hle_session_lobby_id = lobbyId;
+                    g_hle_changeable_data_hex = hex;
+                }
+                steam.SetLobbyData("ps4_changeable_data", hex);
+            } else if (pathLower.find("sessiondata") != std::string::npos) {
+                const std::string hex = HleToHex(pData, static_cast<size_t>(dataSize));
+                {
+                    std::lock_guard lk(g_hle_session_mutex);
+                    g_hle_session_lobby_id = lobbyId;
+                    g_hle_session_data_hex = hex;
+                }
+                steam.SetLobbyData("ps4_session_data", hex);
+            }
+        }
         request->hle_http_status = 204;
         request->hle_response_body.clear();
         return;
     }
 
     if (group == "sessionInvitation") {
-        const uint64_t lobbyId = steam.GetCurrentLobbyId();
         const std::string sid = steam.GetCurrentSessionId();
+        const std::string pathLower = HleToLower(path);
 
-        if (method == ORBIS_NP_WEBAPI_HTTP_METHOD_POST && (path == "/v1/sessions/" || path == "/v1/sessions")) {
+        if (method == ORBIS_NP_WEBAPI_HTTP_METHOD_POST &&
+            (path == "/v1/sessions/" || path == "/v1/sessions")) {
             request->hle_http_status = 201;
+            ExtractSessionMultipartData(request->userContentType, pData, dataSize, lobbyId);
             steam.SetRichPresenceStatus("In an Online Lobby", lobbyId);
             request->hle_response_body = BuildSessionObjectJson(sid, myId);
-            LOG_INFO(Lib_NpWebApi, "[HLE WebAPI] Created session sessionId='{}' player='{}'", sid, myId);
+            LOG_INFO(Lib_NpWebApi,
+                     "[HLE WebAPI] Created session sessionId='{}' player='{}' bodyLen={}", sid,
+                     myId, request->hle_response_body.size());
             return;
         }
 
-        if (method == ORBIS_NP_WEBAPI_HTTP_METHOD_POST && path.find("/invitations") != std::string::npos) {
+        if (method == ORBIS_NP_WEBAPI_HTTP_METHOD_POST &&
+            path.find("/invitations") != std::string::npos) {
             request->hle_http_status = 201;
             steam.OpenInviteOverlay();
             request->hle_response_body = "{\"invitationId\":\"1\"}";
             return;
         }
 
+        if (pathLower.find("changeablesessiondata") != std::string::npos) {
+            std::string hex = steam.GetLobbyData("ps4_changeable_data");
+            if (hex.empty()) {
+                std::lock_guard lk(g_hle_session_mutex);
+                if (g_hle_session_lobby_id == lobbyId) {
+                    hex = g_hle_changeable_data_hex;
+                }
+            }
+            request->hle_response_body = HleFromHex(hex);
+            request->hle_http_status = request->hle_response_body.empty() ? 204 : 200;
+            return;
+        }
+
+        if (pathLower.find("sessiondata") != std::string::npos) {
+            std::string hex = steam.GetLobbyData("ps4_session_data");
+            if (hex.empty()) {
+                std::lock_guard lk(g_hle_session_mutex);
+                if (g_hle_session_lobby_id == lobbyId) {
+                    hex = g_hle_session_data_hex;
+                }
+            }
+            request->hle_response_body = HleFromHex(hex);
+            request->hle_http_status = request->hle_response_body.empty() ? 204 : 200;
+            LOG_INFO(Lib_NpWebApi, "[HLE WebAPI] Serving sessionData ({} bytes)",
+                     request->hle_response_body.size());
+            return;
+        }
+
         if (path.find("/members") != std::string::npos) {
+            if (method == ORBIS_NP_WEBAPI_HTTP_METHOD_POST) {
+                request->hle_http_status = 204;
+                request->hle_response_body.clear();
+                return;
+            }
             request->hle_http_status = 200;
             request->hle_response_body = "{\"members\":" + BuildSessionMembersJson(myId) + "}";
             return;
@@ -119,6 +344,18 @@ static void ProcessHleWebApiRequest(OrbisNpWebApiRequest* request, const void* /
         if (path.find("/friends/sessions") != std::string::npos) {
             request->hle_http_status = 200;
             request->hle_response_body = "{\"sessions\":[]}";
+            return;
+        }
+
+        if (path.find("/invitations/") != std::string::npos) {
+            request->hle_http_status = 200;
+            auto snap = steam.GetCurrentRoomSnapshot();
+            const std::string host =
+                (snap && !snap->owner_online_id.empty()) ? snap->owner_online_id : myId;
+            request->hle_response_body =
+                "{\"invitationId\":\"1\",\"sessionId\":\"" + sid + "\","
+                "\"fromUser\":{\"onlineId\":\"" + host + "\"},"
+                "\"expired\":false,\"usedFlag\":false,\"availablePlatforms\":[\"PS4\"]}";
             return;
         }
 
@@ -1186,10 +1423,6 @@ s32 abortRequest(s64 requestId) {
 void releaseRequest(OrbisNpWebApiRequest* request) {
     std::scoped_lock lk{request->parentContext->contextLock};
     request->userCount--;
-    if (request->is_hle && request->userCount <= 0) {
-        request->hle_response_body.clear();
-        request->hle_response_body.shrink_to_fit();
-    }
 }
 
 s32 deleteRequest(s64 requestId) {
@@ -2042,12 +2275,16 @@ s32 getHttpResponseHeaderValueInternal(s64 requestId, const char* pFieldName, ch
     if (request->is_hle) {
         std::string value;
         bool found = false;
-        if (pFieldName && _stricmp(pFieldName, "Content-Type") == 0) {
-            value = "application/json; charset=utf-8";
+        if (pFieldName && iEquals(pFieldName, std::strlen(pFieldName), "Content-Type")) {
+            const std::string pathLower = HleToLower(request->userPath);
+            if (pathLower.find("sessiondata") != std::string::npos) {
+                value = "application/octet-stream";
+            } else {
+                value = "application/json; charset=utf-8";
+            }
             found = true;
-        } else if (pFieldName && _stricmp(pFieldName, "Location") == 0) {
-            uint64_t lobbyId = Libraries::Network::SteamworksHLE::Instance().GetCurrentLobbyId();
-            std::string sid = lobbyId != 0 ? std::to_string(lobbyId) : "1000100010001";
+        } else if (pFieldName && iEquals(pFieldName, std::strlen(pFieldName), "Location")) {
+            const std::string sid = Libraries::Network::SteamworksHLE::Instance().GetCurrentSessionId();
             value = "/v1/sessions/" + sid;
             found = true;
         }

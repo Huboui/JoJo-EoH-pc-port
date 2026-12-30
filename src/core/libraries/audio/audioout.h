@@ -141,6 +141,8 @@ struct PortOut {
     [[nodiscard]] u32 BufferSize() const {
         return buffer_frames * format_info.FrameSize();
     }
+
+    ~PortOut();
 };
 
 s32 PS4_SYSV_ABI sceAudioOutDeviceIdOpen();

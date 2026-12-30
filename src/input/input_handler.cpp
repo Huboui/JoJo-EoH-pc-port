@@ -319,7 +319,21 @@ InputBinding GetBindingFromString(std::string& line) {
 
     // Check and process tokens
     for (const auto token : std::views::split(line, ',')) { // Split by comma
-        const std::string t(token.begin(), token.end());
+        std::string t(token.begin(), token.end());
+        // Accept common NumPad aliases so manually edited or cross-tool configs work
+        if (t == "kpmultiply" || t == "kp_multiply") {
+            t = "kpasterisk";
+        } else if (t == "kpdivide" || t == "kp_divide") {
+            t = "kpslash";
+        } else if (t == "kpadd" || t == "kp_add") {
+            t = "kpplus";
+        } else if (t == "kpsubtract" || t == "kp_subtract") {
+            t = "kpminus";
+        } else if (t == "kpdecimal" || t == "kp_decimal" || t == "kpdot") {
+            t = "kpperiod";
+        } else if (t == "kp_enter") {
+            t = "kpenter";
+        }
         InputID input;
 
         if (string_to_keyboard_key_map.find(t) != string_to_keyboard_key_map.end()) {
@@ -365,6 +379,7 @@ void ParseInputConfig(const std::string game_id = "") {
     // we reset these here so in case the user fucks up or doesn't include some of these,
     // we can fall back to default
     connections.clear();
+    SetMouseToJoystick(0);
     float mouse_deadzone_offset = 0.5;
     float mouse_speed = 1;
     float mouse_speed_offset = 0.125;
@@ -648,8 +663,70 @@ InputEvent InputBinding::GetInputEventFromSDLEvent(const SDL_Event& e) {
     u8 gamepad = 1;
     switch (e.type) {
     case SDL_EVENT_KEY_DOWN:
-    case SDL_EVENT_KEY_UP:
-        return InputEvent(InputType::KeyboardMouse, e.key.key, e.key.down, 0);
+    case SDL_EVENT_KEY_UP: {
+        u32 key_id = e.key.key;
+        // Map physical NumPad scancodes directly to SDLK_KP_* so NumPad bindings work
+        // identically whether NumLock is ON or OFF.
+        switch (e.key.scancode) {
+        case SDL_SCANCODE_KP_0:
+            key_id = SDLK_KP_0;
+            break;
+        case SDL_SCANCODE_KP_1:
+            key_id = SDLK_KP_1;
+            break;
+        case SDL_SCANCODE_KP_2:
+            key_id = SDLK_KP_2;
+            break;
+        case SDL_SCANCODE_KP_3:
+            key_id = SDLK_KP_3;
+            break;
+        case SDL_SCANCODE_KP_4:
+            key_id = SDLK_KP_4;
+            break;
+        case SDL_SCANCODE_KP_5:
+            key_id = SDLK_KP_5;
+            break;
+        case SDL_SCANCODE_KP_6:
+            key_id = SDLK_KP_6;
+            break;
+        case SDL_SCANCODE_KP_7:
+            key_id = SDLK_KP_7;
+            break;
+        case SDL_SCANCODE_KP_8:
+            key_id = SDLK_KP_8;
+            break;
+        case SDL_SCANCODE_KP_9:
+            key_id = SDLK_KP_9;
+            break;
+        case SDL_SCANCODE_KP_PERIOD:
+            key_id = SDLK_KP_PERIOD;
+            break;
+        case SDL_SCANCODE_KP_COMMA:
+            key_id = SDLK_KP_COMMA;
+            break;
+        case SDL_SCANCODE_KP_DIVIDE:
+            key_id = SDLK_KP_DIVIDE;
+            break;
+        case SDL_SCANCODE_KP_MULTIPLY:
+            key_id = SDLK_KP_MULTIPLY;
+            break;
+        case SDL_SCANCODE_KP_MINUS:
+            key_id = SDLK_KP_MINUS;
+            break;
+        case SDL_SCANCODE_KP_PLUS:
+            key_id = SDLK_KP_PLUS;
+            break;
+        case SDL_SCANCODE_KP_EQUALS:
+            key_id = SDLK_KP_EQUALS;
+            break;
+        case SDL_SCANCODE_KP_ENTER:
+            key_id = SDLK_KP_ENTER;
+            break;
+        default:
+            break;
+        }
+        return InputEvent(InputType::KeyboardMouse, key_id, e.key.down, 0);
+    }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
         return InputEvent(InputType::KeyboardMouse, static_cast<u32>(e.button.button),

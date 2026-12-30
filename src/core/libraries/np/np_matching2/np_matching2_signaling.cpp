@@ -140,20 +140,27 @@ void StopMatching2SignalingRuntime() {
 }
 
 u32 GetRoomPingUs(const ContextObject& ctx, OrbisNpMatching2RoomId roomId) {
+    auto& steam = Libraries::Network::SteamworksHLE::Instance();
     auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
     const auto room_it = cache->rooms.find(roomId);
     if (room_it == cache->rooms.end()) {
+        if (auto snap = steam.GetLobbyMetadataSnapshot(roomId)) {
+            if (snap->owner_steam_id != 0 && snap->owner_steam_id != steam.GetMySteamId()) {
+                return steam.GetPeerPingUs(snap->owner_steam_id);
+            }
+            return snap->ping_ms > 0 ? snap->ping_ms * 1000u : 25000u;
+        }
         return 25000;
     }
 
-    auto& steam = Libraries::Network::SteamworksHLE::Instance();
     u64 total_ping = 0;
     u32 ping_count = 0;
     for (const auto& [member_id, member] : room_it->second.members) {
         if (member_id == ctx.my_member_id) {
             continue;
         }
-        const u32 rtt_us = steam.GetPeerPingUs(member.account_id);
+        const u32 rtt_us = member.account_id != 0 ? steam.GetPeerPingUs(member.account_id)
+                                                  : steam.GetPeerPingUsByIp(member.addr);
         total_ping += rtt_us;
         ++ping_count;
     }
@@ -202,11 +209,31 @@ s32 FillMatching2ConnectionInfo(const ContextObject& ctx, OrbisNpMatching2RoomId
     auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx.ctx_id);
     const auto room_it = cache->rooms.find(roomId);
     if (room_it == cache->rooms.end()) {
-        LOG_INFO(Lib_NpMatching2, "room={} not cached for connection info", roomId);
+        LOG_INFO(Lib_NpMatching2, "room={} not cached for connection info; using SteamworksHLE fallback", roomId);
+        auto& steam = Libraries::Network::SteamworksHLE::Instance();
+        const u32 fallback_rtt = GetRoomPingUs(ctx, roomId);
         if (a_variant) {
-            *static_cast<OrbisNpMatching2SignalingConnectionInfoA*>(connInfo) = {};
+            auto* out = static_cast<OrbisNpMatching2SignalingConnectionInfoA*>(connInfo);
+            *out = {};
+            if (infoType == ORBIS_NP_MATCHING2_SIGNALING_CONN_INFO_RTT) {
+                out->rtt = fallback_rtt;
+            } else if (infoType == ORBIS_NP_MATCHING2_SIGNALING_CONN_INFO_MAPPED_ADDR) {
+                FillMappedAddr(out->address);
+            } else if (infoType == ORBIS_NP_MATCHING2_SIGNALING_CONN_INFO_PEER_ADDR) {
+                out->address.addr = steam.GetActivePeerIp();
+                out->address.port = Net::sceNetHtons(3658);
+            }
         } else {
-            *static_cast<OrbisNpMatching2SignalingConnectionInfo*>(connInfo) = {};
+            auto* out = static_cast<OrbisNpMatching2SignalingConnectionInfo*>(connInfo);
+            *out = {};
+            if (infoType == ORBIS_NP_MATCHING2_SIGNALING_CONN_INFO_RTT) {
+                out->rtt = fallback_rtt;
+            } else if (infoType == ORBIS_NP_MATCHING2_SIGNALING_CONN_INFO_MAPPED_ADDR) {
+                FillMappedAddr(out->address);
+            } else if (infoType == ORBIS_NP_MATCHING2_SIGNALING_CONN_INFO_PEER_ADDR) {
+                out->address.addr = steam.GetActivePeerIp();
+                out->address.port = Net::sceNetHtons(3658);
+            }
         }
         return ORBIS_OK;
     }

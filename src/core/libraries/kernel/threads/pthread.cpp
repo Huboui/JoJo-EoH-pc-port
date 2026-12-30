@@ -260,6 +260,28 @@ void UnblockPthreadCancelSignal();
 } // namespace
 #endif
 
+/// The console always runs the most important threads first. Windows shares the processors evenly, so
+/// a thread that loads files could hold up the sound for tens of milliseconds. The game gives its
+/// sound threads the highest priorities (256 to 500), and only those are applied here. The others
+/// have 600 to 767.
+static void ApplyPriority(Pthread* thread) {
+#ifdef _WIN32
+    constexpr int LowestSoundPriority = 500;
+    HANDLE handle = GetCurrentThread();
+    // A new thread can start before its creator has stored the handle, so it doesn't use that one.
+    if (thread != g_curthread) {
+        if (!thread->native_thr) {
+            return;
+        }
+        handle = reinterpret_cast<HANDLE>(thread->native_thr->GetHandle());
+    }
+    SetThreadPriority(handle, thread->attr.prio <= LowestSoundPriority ? THREAD_PRIORITY_HIGHEST
+                                                                       : THREAD_PRIORITY_NORMAL);
+#else
+    (void)thread;
+#endif
+}
+
 #ifdef WIN32
 static DWORD RunThread(void* arg) {
 #else
@@ -272,6 +294,7 @@ static void* RunThread(void* arg) {
     Core::InitializeTLS();
 
     curthread->native_thr->Initialize();
+    ApplyPriority(curthread);
 
 #ifndef _WIN32
     UnblockPthreadCancelSignal();
@@ -598,6 +621,7 @@ int PS4_SYSV_ABI posix_pthread_setschedparam(PthreadT pthread, SchedPolicy polic
     // TODO: _thr_setscheduler
     pthread->attr.sched_policy = policy;
     pthread->attr.prio = param->sched_priority;
+    ApplyPriority(pthread);
     pthread->lock->unlock();
     return 0;
 }
@@ -633,6 +657,7 @@ int PS4_SYSV_ABI posix_pthread_setprio(PthreadT thread, int prio) {
         // TODO: _thr_setscheduler
         thread->attr.prio = prio;
     }
+    ApplyPriority(thread);
 
     thread->lock->unlock();
     if (thread != g_curthread) {

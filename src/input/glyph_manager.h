@@ -69,6 +69,7 @@ struct LauncherConfigData {
     PlayMode play_mode = PlayMode::Offline;
     bool close_launcher_on_launch = true;
     bool enable_discord_rpc = true;
+    std::string game_language = "System Default";
 
     std::string display_mode = "Borderless Windowed";
     std::string aspect_ratio = "16:9";
@@ -77,12 +78,16 @@ struct LauncherConfigData {
     bool rcas_enabled = false;
     bool disk_pipeline_cache = true;
     bool high_cpu_priority = true;
+    bool enable_60fps = false;
+    bool enable_custom_textures = true;
 
     std::string optiscaler_backend = "FSR 3.1 / FSR 4";
     std::string optiscaler_quality = "Quality (1.5x)";
 
     std::string active_input_device = "Gamepad";
     std::string prompt_style = "Auto";
+    bool enable_mouse_camera = false;
+    float mouse_sensitivity = 1.0f;
     std::map<std::string, std::string> keybindings;
 };
 
@@ -172,7 +177,8 @@ private:
     static void EncodeBC3(const GlyphImage& src, std::vector<u8>& out_bc3);
     static GlyphImage DecodeBC3(const u8* bc3, int w, int h);
     static BlockMultisetHash ComputeBlockMultisetHash(const u8* data, size_t size);
-    static void SyncInputConfigFiles(const LauncherConfigData& cfg);
+    static void SyncInputConfigFiles(const LauncherConfigData& cfg,
+                                     const std::filesystem::path& exe_dir);
     static std::map<std::string, std::string> DefaultKeybindings();
 
     LauncherConfigData m_config{};

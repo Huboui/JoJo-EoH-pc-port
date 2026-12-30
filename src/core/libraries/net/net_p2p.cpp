@@ -100,7 +100,9 @@ u16 StartLocked(P2PState& state, u16 udp_port, bool allow_fallback) {
         if (!steam.IsVirtualPeerIp(dest_ip_nbo)) {
             return false;
         }
-        return steam.SendTo(packet.data(), packet.size(), dest_ip_nbo, ntohs(sin->sin_port)) >= 0;
+        // Always consume virtual 10.0.0.x packets so they never fall through to the host UDP socket
+        steam.SendTo(packet.data(), packet.size(), dest_ip_nbo, ntohs(sin->sin_port), 0);
+        return true;
     };
     config.sdr_recv = [](std::span<u8> out, P2P::Endpoint* from) -> int {
         auto& steam = Libraries::Network::SteamworksHLE::Instance();
@@ -109,13 +111,17 @@ u16 StartLocked(P2PState& state, u16 udp_port, bool allow_fallback) {
         }
         uint32_t src_ip_nbo = 0;
         uint16_t src_port_host = 0;
-        const int n = steam.RecvFrom(out.data(), out.size(), &src_ip_nbo, &src_port_host);
-        if (n > 0 && from) {
+        const int n = steam.RecvFrom(out.data(), out.size(), &src_ip_nbo, &src_port_host, 0);
+        if (n <= 0 || src_ip_nbo == 0) {
+            return 0;
+        }
+        if (from) {
             sockaddr_in sin{};
             sin.sin_family = AF_INET;
             sin.sin_addr.s_addr = src_ip_nbo;
             sin.sin_port = htons(src_port_host != 0 ? src_port_host : 3658);
-            *from = P2P::Endpoint::FromSockaddr(reinterpret_cast<const sockaddr*>(&sin), sizeof(sin));
+            *from =
+                P2P::Endpoint::FromSockaddr(reinterpret_cast<const sockaddr*>(&sin), sizeof(sin));
         }
         return n;
     };

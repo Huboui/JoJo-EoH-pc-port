@@ -202,7 +202,7 @@ void Transport::ThreadMain() {
             std::scoped_lock lock{mutex_};
             deadline = EarliestDeadline();
             if (config_.sdr_recv) {
-                const auto sdr_poll = Clock::now() + std::chrono::milliseconds(4);
+                const auto sdr_poll = Clock::now() + std::chrono::milliseconds(2);
                 if (!deadline || sdr_poll < *deadline) {
                     deadline = sdr_poll;
                 }

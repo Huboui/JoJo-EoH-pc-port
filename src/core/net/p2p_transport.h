@@ -62,7 +62,7 @@ public:
 
 struct TransportConfig {
     TcpConfig tcp;
-    size_t datagram_queue_bytes = 40 * 1024; // per vport, PS4's SO_RCVBUF
+    size_t datagram_queue_bytes = 64 * 1024; // per vport, headroom for 2v2 (4-player) bursts
     size_t signaling_queue_packets = 256;    // per channel
     size_t signaling_channels = 1;
     std::function<size_t(std::span<const u8>)> classify_signaling;
