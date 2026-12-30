@@ -49,7 +49,7 @@ jobs:
 
   build-game-windows:
     name: Build EoH_Game.exe (Windows x64 SSE4.2)
-    runs-on: windows-2025-vs2026
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
         with:
@@ -132,9 +132,11 @@ jobs:
           sudo apt-get install -y \
             ninja-build cmake ccache clang-19 lld-19 pkg-config \
             libusb-1.0-0-dev uuid-dev libssl-dev \
-            libx11-dev libxext-dev libwayland-dev libdecor-0-dev \
-            libxkbcommon-dev libgles2-mesa-dev \
-            libasound2-dev libpulse-dev libopenal-dev libudev-dev \
+            libx11-dev libxext-dev libxrandr-dev libxfixes-dev libxinerama-dev \
+            libwayland-dev libdecor-0-dev \
+            libxkbcommon-dev libgles2-mesa-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev libopenal-dev libpipewire-0.3-dev \
+            libdbus-1-dev libibus-1.0-dev libudev-dev \
             libxcursor-dev libxi-dev libxss-dev libxtst-dev
 
       - name: Cache CMake Build
