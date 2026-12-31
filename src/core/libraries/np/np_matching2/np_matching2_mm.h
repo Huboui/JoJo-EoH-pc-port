@@ -36,6 +36,7 @@ enum class MmCommand : u16 {
     GetRoomMemberDataExternalList = 114,
     SendRoomMessage = 115,
     SetRoomMemberDataInternal = 116,
+    GrantRoomOwner = 117,
 };
 
 void SetMmShadNetClient(std::shared_ptr<ShadNet::ShadNetClient> client,
@@ -88,6 +89,8 @@ s32 MmSetRoomDataExternal(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2Requ
                           const OrbisNpMatching2SetRoomDataExternalRequest& request);
 s32 MmKickoutRoomMember(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId req_id,
                         const OrbisNpMatching2KickoutRoomMemberRequest& request);
+s32 MmGrantRoomOwner(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId req_id,
+                     const OrbisNpMatching2GrantRoomOwnerRequest& request);
 
 u32 GetMmServerAddr();
 u16 GetMmServerUdpPort();

@@ -2564,6 +2564,38 @@ static u8* FindSSE4aInstructionStart(u8* opcode, const u8* lower_bound) {
     return start;
 }
 
+/// Returns the start of an SSE/VEX RSQRTPS or RCPPS instruction whose opcode is at the given
+/// address, or null if the bytes before it do not form one.
+static u8* FindReciprocalInstructionStart(u8* opcode, const u8* lower_bound) {
+    const u8 op = opcode[0];
+    if (op != 0x52 && op != 0x53) {
+        return nullptr;
+    }
+    // Legacy SSE: [REX] 0F 52/53
+    if (opcode - 1 >= lower_bound && opcode[-1] == 0x0F) {
+        u8* start = opcode - 1;
+        if (start - 1 >= lower_bound && (start[-1] & 0xF0) == 0x40) {
+            --start;
+        }
+        // Make sure it isn't actually a scalar F3 (rsqrtss/rcpss) instruction.
+        if (start - 1 >= lower_bound &&
+            (start[-1] == 0xF3 || start[-1] == 0xF2 || start[-1] == 0x66)) {
+            return nullptr;
+        }
+        return start;
+    }
+    // Two-byte VEX: C5 [R vvvv L pp=0] 52/53
+    if (opcode - 2 >= lower_bound && opcode[-2] == 0xC5 && (opcode[-1] & 0x3) == 0x0) {
+        return opcode - 2;
+    }
+    // Three-byte VEX: C4 [RXB mmmmm=1] [W vvvv L pp=0] 52/53
+    if (opcode - 3 >= lower_bound && opcode[-3] == 0xC4 && (opcode[-2] & 0x1F) == 0x1 &&
+        (opcode[-1] & 0x3) == 0x0) {
+        return opcode - 3;
+    }
+    return nullptr;
+}
+
 #if defined(__APPLE__)
 /// Returns the start of the VEX encoded VCMPSS whose opcode is at the given address, or null if
 /// the bytes before it are not its VEX prefix.
@@ -2598,6 +2630,10 @@ static void PatchUncoveredCpuInstructions(u64 segment_addr, const AddressRanges&
         auto* const lower_bound = reinterpret_cast<u8*>(gap_start);
         for (uintptr_t address = gap_start; address + 2 <= gap_end; ++address) {
             u8* start = FindSSE4aInstructionStart(reinterpret_cast<u8*>(address), lower_bound);
+            if (start == nullptr && IsIntelCpuHost()) {
+                start =
+                    FindReciprocalInstructionStart(reinterpret_cast<u8*>(address), lower_bound);
+            }
 #if defined(__APPLE__)
             if (start == nullptr) {
                 start =
@@ -2631,7 +2667,13 @@ static void PatchUncoveredCpuInstructions(u64 segment_addr, const AddressRanges&
 
 RedZonePatchResult PatchRedZoneMemoryInstructions(u64 segment_addr, u64 segment_size,
                                                   std::span<const uintptr_t> function_starts) {
-    return PatchSegmentStatically(segment_addr, segment_size, function_starts, true, nullptr);
+    AddressRanges covered_ranges;
+    auto result =
+        PatchSegmentStatically(segment_addr, segment_size, function_starts, true, &covered_ranges);
+    // Also apply AMD-compatible reciprocal / SSE4a patches in functions absent from eh_frame so
+    // Intel CPUs stay synchronized with AMD hosts in 3p/4p battles.
+    PatchUncoveredCpuInstructions(segment_addr, covered_ranges, result);
+    return result;
 }
 
 RedZonePatchResult PatchCpuInstructionsStatically(u64 segment_addr, u64 segment_size,
@@ -2709,6 +2751,11 @@ void RegisterPatchModule(void* module_ptr, u64 module_size, void* trampoline_are
                     std::forward_as_tuple(static_cast<u8*>(module_ptr), module_size,
                                           static_cast<u8*>(trampoline_area_ptr),
                                           trampoline_area_size));
+}
+
+bool IsIntelCpuHost() noexcept {
+    static const bool is_intel = []() noexcept { return FilterIntelCPU(nullptr); }();
+    return is_intel;
 }
 
 void PrePatchInstructions(u64 segment_addr, u64 segment_size) {

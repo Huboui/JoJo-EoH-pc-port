@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-pub const APP_VERSION: &str = "1.3.0";
+pub const APP_VERSION: &str = "1.3.1";
 pub const GITHUB_REPO_URL: &str = "https://github.com/Huboui/JoJo-EoH-pc-port";
 pub const GITHUB_RELEASES_URL: &str = "https://github.com/Huboui/JoJo-EoH-pc-port/releases";
 const GITHUB_API_HOST: &str = "api.github.com";
@@ -13,6 +13,17 @@ pub struct ChangelogEntry {
 }
 
 pub const LOCAL_CHANGELOG: &[ChangelogEntry] = &[
+    ChangelogEntry {
+        version: "v1.3.1",
+        title: "Multiplayer Sync, Host Migration, Kick, ARM64 & Audio/Keyboard Fixes",
+        items: &[
+            "Fixed Intel vs AMD 3p/4p battle desyncs by running RCPPS/RSQRTPS (+ VEX) translation on Intel Windows CPUs even without red-zone patching and across uncovered functions.",
+            "Added host migration ownership events (ROOM_OWNER_CHANGED), GrantRoomOwner, 2v2-to-1v1 first-invite transition cleanup, and owner-verified KickoutRoomMember with optional rejoin block.",
+            "Fixed keyboard-only frame drops on Windows by eliminating periodic empty XInput/SDL controller polling.",
+            "Lowered audio latency (256-sample grain / 512 on ARM64) and elevated AudioOutputThread to Critical priority for steadier sound effects.",
+            "Disabled static Windows guest red-zone patching on ARM64 Prism hosts and added portable ./logs/ (launcher.log, shadps4.log, shad_log.txt, crash_log.txt) with detailed crash diagnostics.",
+        ],
+    },
     ChangelogEntry {
         version: "v1.3.0",
         title: "60 FPS Mode, Custom Texture Packs, Linux & RecompLauncher Support",

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>JoJo's Bizarre Adventure: Eyes of Heaven — Standalone PC Port (v1.3.0)</title>
+  <title>JoJo's Bizarre Adventure: Eyes of Heaven — Standalone PC Port (v1.3.1)</title>
   <meta name="description" content="High-performance standalone PC port of JoJo's Bizarre Adventure: Eyes of Heaven for Windows x64, Windows on ARM, Linux, Steam Deck, and RecompLauncher — featuring 2v2 Steam P2P, 60 FPS & Ultrawide patches, Custom Texture Packs, and Encrypted Trophies.">
   <style>
     :root {
@@ -660,7 +660,7 @@
     <section class="hero">
       <div class="container">
         <div class="badge-row">
-          <span class="version-badge"><span class="version-dot"></span> Release v1.3.0</span>
+          <span class="version-badge"><span class="version-dot"></span> Release v1.3.1</span>
           <span class="platform-pill">Windows x64 &bull; ARM64 &bull; Linux &bull; Steam Deck</span>
           <span class="platform-pill">Vulkan 1.3+ &bull; GPL v2.0</span>
         </div>
@@ -675,7 +675,7 @@
 
         <div class="cta-group">
           <a class="btn btn-primary" href="https://github.com/Huboui/JoJo-EoH-pc-port/releases/latest" target="_blank" rel="noopener noreferrer">
-            &#11015; Download Latest Release (v1.3.0)
+            &#11015; Download Latest Release (v1.3.1)
           </a>
           <a class="btn btn-secondary" href="https://github.com/Huboui/JoJo-EoH-pc-port" target="_blank" rel="noopener noreferrer">
             &#128187; View GitHub Repository
@@ -909,14 +909,27 @@
         <div class="section-header">
           <span class="section-kicker">Release History</span>
           <h2>Changelog</h2>
-          <p>Major milestones from the initial PC port release through v1.3.0.</p>
+          <p>Major milestones from the initial PC port release through v1.3.1.</p>
         </div>
 
         <div class="changelog-list">
           <article class="release-card latest">
             <div class="release-head">
-              <span class="release-ver">v1.3.0 &mdash; 60 FPS, Custom Textures, RecompLauncher &amp; Cross-Platform</span>
+              <span class="release-ver">v1.3.1 &mdash; Multiplayer Sync, Host Migration, Kick, ARM64 &amp; Audio/Keyboard Fixes</span>
               <span class="release-pill">Latest</span>
+            </div>
+            <ul>
+              <li>Fixed Intel vs AMD <strong>3p/4p battle desyncs</strong> by applying <code>RCPPS</code>/<code>RSQRTPS</code> (+ VEX) translation on Intel Windows CPUs even without red-zone patching and across uncovered functions.</li>
+              <li>Added <strong>host migration ownership events</strong> (<code>ROOM_OWNER_CHANGED</code>), <strong><code>GrantRoomOwner</code></strong>, 2v2&rarr;1v1 invite cleanup, and owner-verified <strong>kick support</strong> (with optional rejoin block).</li>
+              <li>Fixed <strong>keyboard-only frame drops</strong> on Windows by stopping periodic empty XInput/SDL controller polling.</li>
+              <li>Lowered <strong>audio latency</strong> (256-sample grain / 512 on ARM64) and elevated <code>AudioOutputThread</code> priority to <code>Critical</code> for steadier effects.</li>
+              <li>Disabled static red-zone patching on <strong>ARM64 Prism</strong> hosts and added portable <code>./logs/</code> (<code>launcher.log</code>, <code>shadps4.log</code>, <code>shad_log.txt</code>, <code>crash_log.txt</code>) with detailed crash diagnostics.</li>
+            </ul>
+          </article>
+
+          <article class="release-card">
+            <div class="release-head">
+              <span class="release-ver">v1.3.0 &mdash; 60 FPS, Custom Textures, RecompLauncher &amp; Cross-Platform</span>
             </div>
             <ul>
               <li>Added optional <strong>60 FPS Mode</strong> and <strong>Ultrawide</strong> AOB runtime patches toggleable in the launcher.</li>

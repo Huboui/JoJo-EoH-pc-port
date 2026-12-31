@@ -1,8 +1,8 @@
 ================================================================================
-  JOJO'S BIZARRE ADVENTURE: EYES OF HEAVEN (MULTI-REGION) - PC PORT (v1.3.0)
+  JOJO'S BIZARRE ADVENTURE: EYES OF HEAVEN (MULTI-REGION) - PC PORT (v1.3.1)
 ================================================================================
 Complete User, Cross-Platform, Controls, Patches & Multiplayer Setup Guide
-Edition: v1.3.0 | Windows x64 | Windows on ARM | Linux / Steam Deck | RecompLauncher
+Edition: v1.3.1 | Windows x64 | Windows on ARM | Linux / Steam Deck | RecompLauncher
 
 --------------------------------------------------------------------------------
 TABLE OF CONTENTS
@@ -205,8 +205,10 @@ Automatic Optimizations Included:
       and XeSS options are hidden because they are unsupported on Adreno GPUs.
     * Optional Vulkan extensions fail gracefully if unavailable,
       D16_UNORM_S8_UINT depth-stencil targets fall back to D24_UNORM_S8_UINT or
-      D32_SFLOAT_S8_UINT, and linear render-target readbacks are disabled to
-      preserve Qualcomm Adreno TBDR / UBWC performance.
+      D32_SFLOAT_S8_UINT, linear render-target readbacks are disabled to
+      preserve Qualcomm Adreno TBDR / UBWC performance, and static Windows
+      guest red-zone code patching is automatically disabled on ARM64 Prism
+      to avoid host DLL access violations (0xc0000005).
 
 ================================================================================
 PART 8: LINUX / STEAMOS / STEAM DECK NATIVE GUIDE (New in v1.3.0)
@@ -287,6 +289,16 @@ Q: Custom Texture Packs are not loading.
 A: Confirm "Custom Texture Packs" is enabled in EoH_Launcher and that your
    replacement textures are placed in "textures/<CUSA*>/" matching your active
    game's Title ID.
+
+Q: Where are the error and crash logs saved?
+A: In standalone portable mode, logs are saved directly inside the "./logs/"
+   folder next to EoH_Launcher and EoH_Game (click the folder icon in the top
+   bar of EoH_Launcher to open it):
+     - logs/launcher.log  : Launcher startup, HW detection, and launch errors
+     - logs/shadps4.log   : Early EoH_Game startup log
+     - logs/shad_log.txt  : Full game / Vulkan / controller / online log
+     - logs/crash_log.txt : Detailed crash report (module+offset, regs, stack)
+   (In RecompLauncher mode, logs stay inside the managed profile folder.)
 
 Q: Game stays on a black screen on boot.
 A: Verify "game_data/<CUSA*>/eboot.bin" exists (e.g., CUSA04909, CUSA03027,

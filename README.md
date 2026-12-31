@@ -5,10 +5,10 @@ SPDX-License-Identifier: GPL-2.0-or-later
 
 <div align="center">
 
-# 🌟 JoJo's Bizarre Adventure: Eyes of Heaven — Standalone PC Port (`v1.3.0`)
+# 🌟 JoJo's Bizarre Adventure: Eyes of Heaven — Standalone PC Port (`v1.3.1`)
 ### Windows x64 • Windows on ARM • Linux / Steam Deck • Steamworks P2P • RecompLauncher
 
-[![Release](https://img.shields.io/badge/Release-v1.3.0-D4AF37.svg?logo=github)](https://github.com/Huboui/JoJo-EoH-pc-port/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.3.1-D4AF37.svg?logo=github)](https://github.com/Huboui/JoJo-EoH-pc-port/releases/latest)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20x64%20%7C%20ARM64%20%7C%20Linux%20%7C%20Steam%20Deck-blue.svg)](https://huboui.github.io/JoJo-EoH-pc-port/)
 [![Graphics](https://img.shields.io/badge/Vulkan-1.3+-red.svg?logo=vulkan)](https://www.vulkan.org/)
 [![Multiplayer](https://img.shields.io/badge/Online-Steamworks%20P2P%20(1v1%20%26%202v2)-black.svg?logo=steam)](https://store.steampowered.com/)
@@ -29,7 +29,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
 
 ---
 
-## ⚡ Key Features (`v1.3.0`)
+## ⚡ Key Features (`v1.3.1`)
 
 * **🌐 100% Pure PC Peer-to-Peer (P2P) Multiplayer (1v1 & Full 2v2 Mesh):**
   * PlayStation Network calls (`libSceNpMatching2`, `libSceNpSignaling`, `libSceNpManager`, `libSceNpWebApi`) are re-architected into native Steamworks APIs (`ISteamMatchmaking`, `ISteamNetworkingMessages`, `ISteamFriends`).

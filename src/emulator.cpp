@@ -36,6 +36,7 @@
 #include "common/memory_patcher.h"
 #include "common/ntapi.h"
 #include "common/path_util.h"
+#include "common/platform_detect.h"
 #include "common/polyfill_thread.h"
 #include "common/scm_rev.h"
 #include "common/singleton.h"
@@ -689,9 +690,17 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
 
     EmulatorSettings.Load(id);
 #ifdef _WIN32
-    // The game keeps data below its stack pointer, which Windows overwrites when it handles a
-    // memory fault. Without this, about 1 in 20 starts crashed. Older versions stored it as off.
-    EmulatorSettings.SetRedZonePatchingEnabled(true);
+    // On native x86_64 Windows, the game keeps data below its stack pointer, which Windows
+    // overwrites when handling a memory fault. On Windows on ARM64 (Microsoft Prism), static
+    // guest red-zone code rewriting / trampolines interact poorly with Prism's binary
+    // translator and can trigger 0xc0000005 access violations inside host/system DLLs.
+    if (Common::IsRunningOnArm64Host()) {
+        EmulatorSettings.SetRedZonePatchingEnabled(false);
+        LOG_INFO(Config,
+                 "[ARM/Prism] Disabling static Windows guest red-zone patching on ARM64 host.");
+    } else {
+        EmulatorSettings.SetRedZonePatchingEnabled(true);
+    }
 #endif
     {
         const auto& lcfg = Input::GlyphManager::Instance().GetConfig();
@@ -870,10 +879,13 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
     }
 
 #ifdef _WIN32
-    // Enable red-zone patching if the setting is enabled
-    if (EmulatorSettings.IsRedZonePatchingEnabled()) {
+    // Enable red-zone patching only on native x86_64 Windows hosts.
+    if (EmulatorSettings.IsRedZonePatchingEnabled() && !Common::IsRunningOnArm64Host()) {
         WindowsGuestRedZoneProtection::SetActiveMode(
             WindowsGuestRedZoneProtectionMode::StaticPatching);
+    } else {
+        WindowsGuestRedZoneProtection::SetActiveMode(
+            WindowsGuestRedZoneProtectionMode::Disabled);
     }
 #endif
 

@@ -44,7 +44,7 @@ namespace Core::RecompLauncher {
 
 namespace {
 
-constexpr const char* kPortVersion = "1.3.0";
+constexpr const char* kPortVersion = "1.3.1";
 
 std::mutex g_mutex;
 std::atomic<bool> g_is_active{false};

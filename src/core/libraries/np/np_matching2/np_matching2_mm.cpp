@@ -1526,6 +1526,52 @@ s32 MmSubmitRequest(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId 
             steam.SendRoomMessage(req.room_id(), static_cast<uint16_t>(req.cast_type()), dsts,
                                   req.msg().data(), req.msg().size());
         }
+    } else if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_KICKOUT_ROOM_MEMBER) {
+        shadnet::KickoutRoomMemberRequest req;
+        s32 kick_err = ORBIS_OK;
+        if (ParseProtoPayload(payload, req)) {
+            const uint64_t rid = req.room_id() != 0 ? req.room_id() : ctx->room_id;
+            const bool ok = steam.KickRoomMember(
+                rid, static_cast<uint16_t>(req.target_member_id()), req.block_kick_flag() != 0);
+            if (!ok) {
+                kick_err = ORBIS_NP_MATCHING2_ERROR_INVALID_ARGUMENT;
+            }
+        }
+        PendingEvent ev{};
+        ev.type = PendingEvent::REQUEST_CB;
+        ev.ctx_id = ctx_id;
+        ev.context_owner = ctx;
+        ev.fire_at = std::chrono::steady_clock::now();
+        ev.req_id = req_id;
+        ev.req_event = req_event;
+        ev.error_code = kick_err;
+        ev.request_cb = request_cb.callback;
+        ev.request_cb_arg = request_cb.arg;
+        ScheduleEvent(std::move(ev));
+        return ORBIS_OK;
+    } else if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_GRANT_ROOM_OWNER) {
+        s32 grant_err = ORBIS_OK;
+        shadnet::KickoutRoomMemberRequest req;
+        if (ParseProtoPayload(payload, req)) {
+            const uint64_t rid = req.room_id() != 0 ? req.room_id() : ctx->room_id;
+            const bool ok =
+                steam.GrantRoomOwner(rid, static_cast<uint16_t>(req.target_member_id()));
+            if (!ok) {
+                grant_err = ORBIS_NP_MATCHING2_ERROR_INVALID_ARGUMENT;
+            }
+        }
+        PendingEvent ev{};
+        ev.type = PendingEvent::REQUEST_CB;
+        ev.ctx_id = ctx_id;
+        ev.context_owner = ctx;
+        ev.fire_at = std::chrono::steady_clock::now();
+        ev.req_id = req_id;
+        ev.req_event = req_event;
+        ev.error_code = grant_err;
+        ev.request_cb = request_cb.callback;
+        ev.request_cb_arg = request_cb.arg;
+        ScheduleEvent(std::move(ev));
+        return ORBIS_OK;
     } else if (req_event == ORBIS_NP_MATCHING2_REQUEST_EVENT_LEAVE_ROOM) {
         shadnet::LeaveRoomRequest leave_req;
         (void)ParseProtoPayload(payload, leave_req);
@@ -1999,6 +2045,17 @@ s32 MmKickoutRoomMember(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2Reques
     req.set_block_kick_flag(request.blockKickFlag);
     return MmSubmitRequest(ctx_id, req_id, ORBIS_NP_MATCHING2_REQUEST_EVENT_KICKOUT_ROOM_MEMBER,
                            MmCommand::KickoutRoomMember, MakeProtoPayload(req));
+}
+
+s32 MmGrantRoomOwner(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId req_id,
+                     const OrbisNpMatching2GrantRoomOwnerRequest& request) {
+    shadnet::KickoutRoomMemberRequest req;
+    req.set_req_id(req_id);
+    req.set_room_id(request.roomId);
+    req.set_target_member_id(request.memberId);
+    req.set_block_kick_flag(0);
+    return MmSubmitRequest(ctx_id, req_id, ORBIS_NP_MATCHING2_REQUEST_EVENT_GRANT_ROOM_OWNER,
+                           MmCommand::GrantRoomOwner, MakeProtoPayload(req));
 }
 
 u32 GetMmServerAddr() {

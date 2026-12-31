@@ -3,6 +3,7 @@
 
 mod config;
 mod hw_detect;
+mod logger;
 mod steam_check;
 mod trophies;
 mod updater;
@@ -271,6 +272,19 @@ impl LauncherApp {
             }
         }
 
+        logger::init(&base_dir);
+        logger::info(&format!(
+            "Launcher v{APP_VERSION} started (os={}, arch={}, arm64_host={}, adreno_gpu={}, gpu='{}')",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            hw.is_arm64_host,
+            hw.is_adreno_gpu,
+            hw.gpu_name
+        ));
+        if preset_applied {
+            logger::info("Applied ARM64 / Adreno Safe Preset (720p + FSR 3.1).");
+        }
+
         let status_msg = if preset_applied {
             "ARM64 / Adreno Safe Preset applied (720p + FSR 3.1).".to_string()
         } else if hw.is_arm_or_adreno() {
@@ -346,6 +360,7 @@ impl LauncherApp {
                         "JoJo EoH - Steam Required",
                         "Steam must be running in the background to launch in Online Mode. Please open Steam or switch to Offline Mode.",
                     );
+                    logger::error("Online launch blocked: Steam is not running.");
                     self.status_msg = "Online launch blocked: Steam is not running.".to_string();
                     return;
                 }
@@ -360,9 +375,19 @@ impl LauncherApp {
             let msg = "Could not find EoH_Game.exe next to EoH_Launcher.exe.";
             #[cfg(not(target_os = "windows"))]
             let msg = "Could not find EoH_Game next to EoH_Launcher.";
+            logger::error(&format!("Executable missing next to launcher: {msg}"));
             steam_check::show_error_box("JoJo EoH - Executable Missing", msg);
             return;
         };
+
+        logger::info(&format!(
+            "Spawning {} with args [--boot-direct, {}]",
+            game_exe
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "EoH_Game".to_string()),
+            mode_flag
+        ));
 
         let spawn_res = Command::new(&game_exe)
             .current_dir(&self.base_dir)
@@ -370,7 +395,8 @@ impl LauncherApp {
             .spawn();
 
         match spawn_res {
-            Ok(_) => {
+            Ok(child) => {
+                logger::info(&format!("Game process started (pid={}).", child.id()));
                 self.status_msg = format!(
                     "Launched ({})",
                     if self.cfg.general.play_mode == PlayMode::Online {
@@ -384,6 +410,7 @@ impl LauncherApp {
                 }
             }
             Err(e) => {
+                logger::error(&format!("Failed to start game executable: {e}"));
                 steam_check::show_error_box(
                     "JoJo EoH - Launch Failed",
                     &format!("Failed to start {}: {e}", game_exe.display()),
@@ -541,6 +568,34 @@ impl eframe::App for LauncherApp {
                             painter.line_segment([egui::pos2(doc.left() + 3.0, y3), egui::pos2(doc.right() - 5.5, y3)], stroke);
                         }) {
                             self.show_changelog_modal = !self.show_changelog_modal;
+                        }
+
+                        // 2b. Open Portable Logs Folder icon button
+                        if draw_small_icon_btn(ui, "logs_dir_btn", "Open Logs Folder (./logs)", false, |painter, rect, fg| {
+                            let stroke = Stroke::new(1.7_f32, fg);
+                            // Crisp folder outline
+                            let l = rect.left() + 6.5;
+                            let r = rect.right() - 6.5;
+                            let t = rect.top() + 8.0;
+                            let b = rect.bottom() - 7.5;
+                            let tab_r = l + (r - l) * 0.42;
+                            let tab_y = t + 3.0;
+                            painter.add(egui::Shape::closed_line(
+                                vec![
+                                    egui::pos2(l, b),
+                                    egui::pos2(l, t),
+                                    egui::pos2(tab_r, t),
+                                    egui::pos2(tab_r + 2.5, tab_y),
+                                    egui::pos2(r, tab_y),
+                                    egui::pos2(r, b),
+                                ],
+                                stroke,
+                            ));
+                        }) {
+                            let dir = logger::logs_dir(&self.base_dir);
+                            let _ = fs::create_dir_all(&dir);
+                            open_folder_in_file_manager(&dir);
+                            self.status_msg = "Opened portable logs/ folder.".to_string();
                         }
 
                         // 3. GitHub small icon button (opens GitHub repo in browser)

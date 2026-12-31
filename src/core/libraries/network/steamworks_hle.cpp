@@ -24,6 +24,8 @@ constexpr int kRoomControlChannel = 1; // Reliable ordered Matching2 room messag
 constexpr size_t kMaxSafePacketSize = 65535;
 constexpr uint8_t kControlMsgRoomChat = 0x01;
 constexpr uint8_t kControlMsgHello = 0x02;
+constexpr uint8_t kControlMsgKickMember = 0x03;
+constexpr uint8_t kControlMsgGrantOwner = 0x04;
 
 inline uint32_t MakeVirtualIpNbo(uint8_t hostOctet) {
     // 10.0.0.<hostOctet> in network byte order on little-endian x86_64
@@ -713,12 +715,10 @@ void SteamworksHLE::RefreshMembersFromSteamLobbyLocked(CSteamID lobbyId, uint64_
     if (!m_initialized.load(std::memory_order_acquire) || !SteamMatchmaking()) {
         return;
     }
-    const CSteamID owner = SteamMatchmaking()->GetLobbyOwner(lobbyId);
-    const uint64_t ownerSid = owner.IsValid() ? owner.ConvertToUint64() : m_currentRoom.owner_steam_id;
+    const CSteamID steamOwner = SteamMatchmaking()->GetLobbyOwner(lobbyId);
+    uint64_t ownerSid =
+        steamOwner.IsValid() ? steamOwner.ConvertToUint64() : m_currentRoom.owner_steam_id;
     const uint64_t mySid = GetMySteamId();
-
-    m_currentRoom.owner_steam_id = ownerSid;
-    m_currentRoom.owner_online_id = GetPersonaNameForSteamId(ownerSid);
 
     // Preserve existing member IDs & attributes (excluding any departing member)
     std::unordered_map<uint64_t, SteamRoomMember> prevMembers;
@@ -741,6 +741,18 @@ void SteamworksHLE::RefreshMembersFromSteamLobbyLocked(CSteamID lobbyId, uint64_
         activeSteamIds.push_back(sid64);
     }
 
+    // Keep an explicitly granted logical owner if they are still in the lobby.
+    if (m_logicalOwnerSteamId != 0 &&
+        std::find(activeSteamIds.begin(), activeSteamIds.end(), m_logicalOwnerSteamId) !=
+            activeSteamIds.end()) {
+        ownerSid = m_logicalOwnerSteamId;
+    } else if (m_logicalOwnerSteamId != 0) {
+        m_logicalOwnerSteamId = 0;
+    }
+
+    m_currentRoom.owner_steam_id = ownerSid;
+    m_currentRoom.owner_online_id = GetPersonaNameForSteamId(ownerSid);
+
     // Parse host-published member_map so all 4 peers in 2v2 agree on exact slot IDs 1..4
     std::unordered_map<uint64_t, uint16_t> hostMemberMap;
     if (const char* mmapRaw = SteamMatchmaking()->GetLobbyData(lobbyId, "member_map");
@@ -759,15 +771,20 @@ void SteamworksHLE::RefreshMembersFromSteamLobbyLocked(CSteamID lobbyId, uint64_
         }
     }
 
+    // Preserve existing member IDs across host migration so eboot.bin's room member table
+    // never collides when a client (e.g., member_id=2) is promoted to host.
     std::vector<uint16_t> usedIds;
-    usedIds.push_back(1); // 1 is always reserved for owner
     for (uint64_t sid64 : activeSteamIds) {
-        if (sid64 == ownerSid) continue;
-        if (auto hit = hostMemberMap.find(sid64); hit != hostMemberMap.end() && hit->second >= 2) {
-            usedIds.push_back(hit->second);
-        } else if (auto it = prevMembers.find(sid64); it != prevMembers.end() && it->second.member_id >= 2) {
+        if (auto it = prevMembers.find(sid64); it != prevMembers.end() && it->second.member_id >= 1) {
             usedIds.push_back(it->second.member_id);
+        } else if (auto hit = hostMemberMap.find(sid64); hit != hostMemberMap.end() && hit->second >= 1) {
+            usedIds.push_back(hit->second);
         }
+    }
+    if (std::find(activeSteamIds.begin(), activeSteamIds.end(), ownerSid) != activeSteamIds.end() &&
+        prevMembers.find(ownerSid) == prevMembers.end() &&
+        hostMemberMap.find(ownerSid) == hostMemberMap.end()) {
+        usedIds.push_back(1);
     }
 
     auto allocLowestMemberId = [&usedIds]() -> uint16_t {
@@ -788,20 +805,24 @@ void SteamworksHLE::RefreshMembersFromSteamLobbyLocked(CSteamID lobbyId, uint64_
         if (auto it = prevMembers.find(sid64); it != prevMembers.end()) {
             mem = it->second;
             mem.is_owner = isOwner;
-            if (isOwner) {
-                mem.member_id = 1;
-            } else if (auto hit = hostMemberMap.find(sid64); hit != hostMemberMap.end() && hit->second >= 2) {
-                mem.member_id = hit->second;
+            mem.flags = isOwner ? (mem.flags | 0x1u) : (mem.flags & ~0x1u);
+            if (mem.member_id == 0) {
+                if (auto hit = hostMemberMap.find(sid64); hit != hostMemberMap.end() && hit->second >= 1) {
+                    mem.member_id = hit->second;
+                } else {
+                    mem.member_id = isOwner ? 1 : allocLowestMemberId();
+                }
             }
         } else {
             mem.steam_id = sid64;
             mem.is_owner = isOwner;
-            if (isOwner) {
-                mem.member_id = 1;
-            } else if (auto hit = hostMemberMap.find(sid64); hit != hostMemberMap.end() && hit->second >= 2) {
+            if (auto hit = hostMemberMap.find(sid64); hit != hostMemberMap.end() && hit->second >= 1) {
                 mem.member_id = hit->second;
+            } else if (isOwner && std::find(usedIds.begin(), usedIds.end(), 1) != usedIds.end() &&
+                       prevMembers.empty()) {
+                mem.member_id = 1;
             } else {
-                mem.member_id = allocLowestMemberId();
+                mem.member_id = isOwner ? 1 : allocLowestMemberId();
             }
             mem.team_id = 1;
             mem.flags = isOwner ? 0x1u : 0u;
@@ -902,9 +923,22 @@ void SteamworksHLE::AcceptPeerP2PSession(uint64_t steamId) {
 
 void SteamworksHLE::CreateLobbyAsync(const SteamRoomMetadata& initialMeta, bool openInviteOverlay,
                                      CreateLobbyCallback onComplete) {
-    // Cleanly leave any previous lobby first
+    // Cleanly leave any previous lobby and cancel stale transitions (fixes 2v2 -> 1v1 invite race)
     if (m_currentLobbyId.load(std::memory_order_acquire) != 0) {
         LeaveLobby();
+    } else {
+#ifndef EOH_NO_STEAMWORKS_SDK
+        m_lobbyCreatedCallResult.Cancel();
+        m_lobbyEnterCallResult.Cancel();
+        m_lobbyMatchListCallResult.Cancel();
+#endif
+        m_invitedLobbyId.store(0, std::memory_order_release);
+        std::lock_guard hlock(m_hooksMutex);
+        m_hasPendingInviteDelivery = false;
+        m_pendingInviteLobbyId = 0;
+        m_pendingInviteSessionId.clear();
+        m_pendingInviteOwnerName.clear();
+        m_pendingInviteOwnerSid = 0;
     }
 
     const uint16_t requestedSlots = std::clamp<uint16_t>(
@@ -912,6 +946,11 @@ void SteamworksHLE::CreateLobbyAsync(const SteamRoomMetadata& initialMeta, bool 
 
     {
         std::lock_guard lock(m_roomMutex);
+        m_logicalOwnerSteamId = GetMySteamId();
+        m_kickedBlockedSteamIds.clear();
+        m_hasPendingJoin = false;
+        m_pendingJoinLobbyId = 0;
+        m_pendingJoinCb = nullptr;
         m_currentRoom = initialMeta;
         m_currentRoom.owner_steam_id = GetMySteamId();
         m_currentRoom.owner_online_id = GetMyPersonaName();
@@ -1146,6 +1185,8 @@ void SteamworksHLE::LeaveLobby() {
 
     {
         std::lock_guard lock(m_roomMutex);
+        m_logicalOwnerSteamId = 0;
+        m_kickedBlockedSteamIds.clear();
         m_hasPendingCreate = false;
         m_openOverlayOnCreate = false;
         m_pendingCreateCb = nullptr;
@@ -1391,6 +1432,158 @@ bool SteamworksHLE::SendRoomMessage(uint64_t /*roomId*/, uint16_t castType,
 #endif
 }
 
+bool SteamworksHLE::KickRoomMember(uint64_t roomId, uint16_t targetMemberId, bool blockRejoin) {
+#ifdef EOH_NO_STEAMWORKS_SDK
+    (void)roomId;
+    (void)targetMemberId;
+    (void)blockRejoin;
+    return false;
+#else
+    if (!m_initialized.load(std::memory_order_acquire) || !SteamNetworkingMessages()) {
+        return false;
+    }
+    const uint64_t mySid = GetMySteamId();
+    uint64_t targetSid = 0;
+    uint64_t lobbyId = 0;
+    SteamRoomMember kickedMem{};
+    bool found = false;
+    {
+        std::lock_guard lock(m_roomMutex);
+        lobbyId = m_currentLobbyId.load(std::memory_order_acquire);
+        if (lobbyId == 0 || (roomId != 0 && roomId != lobbyId)) {
+            return false;
+        }
+        const uint64_t effectiveOwner =
+            (m_logicalOwnerSteamId != 0) ? m_logicalOwnerSteamId : m_currentRoom.owner_steam_id;
+        if (effectiveOwner != mySid &&
+            !(SteamMatchmaking() &&
+              SteamMatchmaking()->GetLobbyOwner(ToSteamID(lobbyId)).ConvertToUint64() == mySid)) {
+            LOG_WARNING(Lib_NpMatching2,
+                        "[SteamworksHLE] KickRoomMember denied: local user is not lobby owner");
+            return false;
+        }
+        for (auto it = m_currentRoom.members.begin(); it != m_currentRoom.members.end(); ++it) {
+            if (it->member_id == targetMemberId && it->steam_id != mySid) {
+                targetSid = it->steam_id;
+                kickedMem = *it;
+                found = true;
+                m_currentRoom.members.erase(it);
+                break;
+            }
+        }
+        if (found && blockRejoin && targetSid != 0) {
+            m_kickedBlockedSteamIds.insert(targetSid);
+        }
+        if (found) {
+            PublishRoomMetadataToSteamLocked();
+        }
+    }
+    if (!found || targetSid == 0) {
+        return false;
+    }
+
+    uint8_t pkt[10]{};
+    pkt[0] = kControlMsgKickMember;
+    std::memcpy(&pkt[1], &targetSid, 8);
+    pkt[9] = blockRejoin ? 1 : 0;
+    SteamNetworkingIdentity id;
+    id.SetSteamID64(static_cast<uint64>(targetSid));
+    SteamNetworkingMessages()->SendMessageToUser(
+        id, pkt, sizeof(pkt),
+        k_nSteamNetworkingSend_Reliable | k_nSteamNetworkingSend_AutoRestartBrokenSession,
+        kRoomControlChannel);
+
+    LOG_INFO(Lib_NpMatching2,
+             "[SteamworksHLE] Host kicked member_id={} (steam_id={}, block={}) from lobby={}",
+             targetMemberId, targetSid, blockRejoin, lobbyId);
+
+    UnregisterPeer(targetSid);
+    MemberEventHook leftHook;
+    {
+        std::lock_guard hlock(m_hooksMutex);
+        leftHook = m_onMemberLeft;
+    }
+    if (leftHook) {
+        leftHook(lobbyId, kickedMem);
+    }
+    return true;
+#endif
+}
+
+bool SteamworksHLE::GrantRoomOwner(uint64_t roomId, uint16_t newOwnerMemberId) {
+#ifdef EOH_NO_STEAMWORKS_SDK
+    (void)roomId;
+    (void)newOwnerMemberId;
+    return false;
+#else
+    if (!m_initialized.load(std::memory_order_acquire) || !SteamNetworkingMessages()) {
+        return false;
+    }
+    const uint64_t mySid = GetMySteamId();
+    uint64_t lobbyId = 0;
+    uint64_t prevOwnerSid = 0;
+    uint64_t newOwnerSid = 0;
+    std::vector<SteamRoomMember> allMembers;
+    {
+        std::lock_guard lock(m_roomMutex);
+        lobbyId = m_currentLobbyId.load(std::memory_order_acquire);
+        if (lobbyId == 0 || (roomId != 0 && roomId != lobbyId)) {
+            return false;
+        }
+        prevOwnerSid =
+            (m_logicalOwnerSteamId != 0) ? m_logicalOwnerSteamId : m_currentRoom.owner_steam_id;
+        if (prevOwnerSid != mySid) {
+            return false;
+        }
+        for (const auto& m : m_currentRoom.members) {
+            if (m.member_id == newOwnerMemberId) {
+                newOwnerSid = m.steam_id;
+                break;
+            }
+        }
+        if (newOwnerSid == 0 || newOwnerSid == prevOwnerSid) {
+            return false;
+        }
+        m_logicalOwnerSteamId = newOwnerSid;
+        m_currentRoom.owner_steam_id = newOwnerSid;
+        m_currentRoom.owner_online_id = GetPersonaNameForSteamId(newOwnerSid);
+        for (auto& m : m_currentRoom.members) {
+            m.is_owner = (m.steam_id == newOwnerSid);
+            m.flags = m.is_owner ? (m.flags | 0x1u) : (m.flags & ~0x1u);
+        }
+        allMembers = m_currentRoom.members;
+        PublishRoomMetadataToSteamLocked();
+    }
+
+    uint8_t pkt[9]{};
+    pkt[0] = kControlMsgGrantOwner;
+    std::memcpy(&pkt[1], &newOwnerSid, 8);
+    for (const auto& m : allMembers) {
+        if (m.steam_id == 0 || m.steam_id == mySid) continue;
+        SteamNetworkingIdentity id;
+        id.SetSteamID64(static_cast<uint64>(m.steam_id));
+        SteamNetworkingMessages()->SendMessageToUser(
+            id, pkt, sizeof(pkt),
+            k_nSteamNetworkingSend_Reliable | k_nSteamNetworkingSend_AutoRestartBrokenSession,
+            kRoomControlChannel);
+    }
+
+    LOG_INFO(Lib_NpMatching2,
+             "[SteamworksHLE] Transferred room ownership lobby={} {} -> {} (member_id={})",
+             lobbyId, prevOwnerSid, newOwnerSid, newOwnerMemberId);
+
+    OwnerChangedHook ownerHook;
+    {
+        std::lock_guard hlock(m_hooksMutex);
+        ownerHook = m_onOwnerChanged;
+    }
+    if (ownerHook) {
+        ownerHook(lobbyId, prevOwnerSid, newOwnerSid, newOwnerMemberId);
+    }
+    return true;
+#endif
+}
+
 void SteamworksHLE::DrainControlChannel() {
 #ifdef EOH_NO_STEAMWORKS_SDK
     return;
@@ -1428,6 +1621,86 @@ void SteamworksHLE::DrainControlChannel() {
                              GetPersonaNameForSteamId(senderSid), senderSid, castType, payload);
                     }
                 }
+            } else if (bytes[0] == kControlMsgKickMember && pMsg->m_cbSize >= 10) {
+                uint64_t targetSid = 0;
+                std::memcpy(&targetSid, &bytes[1], 8);
+                const uint64_t lid = m_currentLobbyId.load(std::memory_order_acquire);
+                const uint64_t mySid = GetMySteamId();
+                const uint64_t steamOwner =
+                    (lid != 0 && SteamMatchmaking())
+                        ? SteamMatchmaking()->GetLobbyOwner(ToSteamID(lid)).ConvertToUint64()
+                        : 0;
+                uint64_t logicalOwner = 0;
+                {
+                    std::lock_guard lock(m_roomMutex);
+                    logicalOwner = m_logicalOwnerSteamId;
+                }
+                const bool fromAuthorizedOwner =
+                    (senderSid != 0) && (senderSid == steamOwner || senderSid == logicalOwner);
+                if (lid != 0 && fromAuthorizedOwner && targetSid == mySid) {
+                    LOG_INFO(Lib_NpMatching2,
+                             "[SteamworksHLE] Kicked from lobby {} by authorized owner {}",
+                             lid, senderSid);
+                    LeaveLobby();
+                    SelfKickedHook kickHook;
+                    {
+                        std::lock_guard hlock(m_hooksMutex);
+                        kickHook = m_onSelfKicked;
+                    }
+                    if (kickHook) {
+                        kickHook(lid);
+                    }
+                } else {
+                    LOG_WARNING(Lib_NpMatching2,
+                                "[SteamworksHLE] Ignored unauthorized/mismatched kick packet from {} target={}",
+                                senderSid, targetSid);
+                }
+            } else if (bytes[0] == kControlMsgGrantOwner && pMsg->m_cbSize >= 9) {
+                uint64_t newOwnerSid = 0;
+                std::memcpy(&newOwnerSid, &bytes[1], 8);
+                const uint64_t lid = m_currentLobbyId.load(std::memory_order_acquire);
+                const uint64_t steamOwner =
+                    (lid != 0 && SteamMatchmaking())
+                        ? SteamMatchmaking()->GetLobbyOwner(ToSteamID(lid)).ConvertToUint64()
+                        : 0;
+                uint64_t prevOwnerSid = 0;
+                uint16_t newOwnerMid = 0;
+                bool updated = false;
+                {
+                    std::lock_guard lock(m_roomMutex);
+                    prevOwnerSid = (m_logicalOwnerSteamId != 0) ? m_logicalOwnerSteamId
+                                                                : m_currentRoom.owner_steam_id;
+                    const bool fromOwner =
+                        (senderSid != 0) && (senderSid == prevOwnerSid || senderSid == steamOwner);
+                    if (lid != 0 && fromOwner && newOwnerSid != 0) {
+                        for (const auto& m : m_currentRoom.members) {
+                            if (m.steam_id == newOwnerSid) {
+                                newOwnerMid = m.member_id;
+                                break;
+                            }
+                        }
+                        if (newOwnerMid != 0) {
+                            m_logicalOwnerSteamId = newOwnerSid;
+                            m_currentRoom.owner_steam_id = newOwnerSid;
+                            m_currentRoom.owner_online_id = GetPersonaNameForSteamId(newOwnerSid);
+                            for (auto& m : m_currentRoom.members) {
+                                m.is_owner = (m.steam_id == newOwnerSid);
+                                m.flags = m.is_owner ? (m.flags | 0x1u) : (m.flags & ~0x1u);
+                            }
+                            updated = true;
+                        }
+                    }
+                }
+                if (updated) {
+                    OwnerChangedHook ownerHook;
+                    {
+                        std::lock_guard hlock(m_hooksMutex);
+                        ownerHook = m_onOwnerChanged;
+                    }
+                    if (ownerHook) {
+                        ownerHook(lid, prevOwnerSid, newOwnerSid, newOwnerMid);
+                    }
+                }
             }
         }
         pMsg->Release();
@@ -1436,7 +1709,9 @@ void SteamworksHLE::DrainControlChannel() {
 }
 
 void SteamworksHLE::SetMatching2Hooks(MemberEventHook onMemberJoined, MemberEventHook onMemberLeft,
-                                      RoomMessageHook onRoomMessage, InviteHook onInviteAccepted) {
+                                      RoomMessageHook onRoomMessage, InviteHook onInviteAccepted,
+                                      OwnerChangedHook onOwnerChanged,
+                                      SelfKickedHook onSelfKicked) {
     InviteHook deliverHook;
     uint64_t deliverLobbyId = 0;
     std::string deliverSessionId;
@@ -1448,6 +1723,8 @@ void SteamworksHLE::SetMatching2Hooks(MemberEventHook onMemberJoined, MemberEven
         m_onMemberLeft = std::move(onMemberLeft);
         m_onRoomMessage = std::move(onRoomMessage);
         m_onInviteAccepted = std::move(onInviteAccepted);
+        m_onOwnerChanged = std::move(onOwnerChanged);
+        m_onSelfKicked = std::move(onSelfKicked);
 
         if (m_onInviteAccepted && m_hasPendingInviteDelivery &&
             m_pendingInviteLobbyId != 0 &&
@@ -1908,6 +2185,23 @@ void SteamworksHLE::OnGameLobbyJoinRequested(GameLobbyJoinRequested_t* pCallback
              "[SteamworksHLE] Steam Overlay Invite Accepted! lobbyId={} friendSteamId={}",
              lid, friendSid);
 
+    // Cancel any stale pending room creation / deferred invite when accepting a fresh Steam invite
+    // (fixes 2v2 -> 1v1 first-invite transition race).
+    m_lobbyCreatedCallResult.Cancel();
+    {
+        std::lock_guard lock(m_roomMutex);
+        m_hasPendingCreate = false;
+        m_openOverlayOnCreate = false;
+        m_pendingCreateCb = nullptr;
+    }
+    {
+        std::lock_guard hlock(m_hooksMutex);
+        m_hasPendingInviteDelivery = false;
+        m_pendingInviteLobbyId = 0;
+        m_pendingInviteSessionId.clear();
+        m_pendingInviteOwnerName.clear();
+        m_pendingInviteOwnerSid = 0;
+    }
     m_invitedLobbyId.store(lid, std::memory_order_release);
     if (friendSid != 0) {
         AcceptPeerP2PSession(friendSid);
@@ -1934,6 +2228,37 @@ void SteamworksHLE::OnLobbyChatUpdate(LobbyChatUpdate_t* pCallback) {
     }
 
     if (stateChange & k_EChatMemberStateChangeEntered) {
+        // Re-kick any player blocked by host kickout for this room session.
+        bool isBlocked = false;
+        {
+            std::lock_guard lock(m_roomMutex);
+            const uint64_t mySid = GetMySteamId();
+            if (SteamMatchmaking() &&
+                SteamMatchmaking()->GetLobbyOwner(ToSteamID(lid)).ConvertToUint64() == mySid &&
+                m_kickedBlockedSteamIds.contains(userSid)) {
+                isBlocked = true;
+            }
+        }
+        if (isBlocked) {
+            uint8_t pkt[10]{};
+            pkt[0] = kControlMsgKickMember;
+            std::memcpy(&pkt[1], &userSid, 8);
+            pkt[9] = 1;
+            SteamNetworkingIdentity id;
+            id.SetSteamID64(static_cast<uint64>(userSid));
+            if (SteamNetworkingMessages()) {
+                SteamNetworkingMessages()->SendMessageToUser(
+                    id, pkt, sizeof(pkt),
+                    k_nSteamNetworkingSend_Reliable |
+                        k_nSteamNetworkingSend_AutoRestartBrokenSession,
+                    kRoomControlChannel);
+            }
+            LOG_INFO(Lib_NpMatching2,
+                     "[SteamworksHLE] Re-kicked blocked player {} attempting to rejoin lobby {}",
+                     userSid, lid);
+            return;
+        }
+
         SteamRoomMember joinedMember{};
         std::vector<SteamRoomMember> allMembers;
         bool found = false;
@@ -1966,8 +2291,15 @@ void SteamworksHLE::OnLobbyChatUpdate(LobbyChatUpdate_t* pCallback) {
                               k_EChatMemberStateChangeKicked | k_EChatMemberStateChangeBanned)) {
         SteamRoomMember leftMember{};
         bool found = false;
+        uint64_t prevOwnerSid = 0;
+        uint64_t newOwnerSid = 0;
+        uint16_t newOwnerMid = 0;
         {
             std::lock_guard lock(m_roomMutex);
+            prevOwnerSid = m_currentRoom.owner_steam_id;
+            if (m_logicalOwnerSteamId == userSid) {
+                m_logicalOwnerSteamId = 0;
+            }
             for (const auto& m : m_currentRoom.members) {
                 if (m.steam_id == userSid) {
                     leftMember = m;
@@ -1982,8 +2314,15 @@ void SteamworksHLE::OnLobbyChatUpdate(LobbyChatUpdate_t* pCallback) {
                                }),
                 m_currentRoom.members.end());
             RefreshMembersFromSteamLobbyLocked(ToSteamID(lid), userSid);
+            newOwnerSid = m_currentRoom.owner_steam_id;
+            for (const auto& m : m_currentRoom.members) {
+                if (m.steam_id == newOwnerSid) {
+                    newOwnerMid = m.member_id;
+                    break;
+                }
+            }
 
-            // Re-assert lobby joinability & member limit as host so freed slots accept new joins
+            // Re-assert lobby joinability & member limit as current owner so migrated rooms accept joins
             if (SteamMatchmaking() &&
                 SteamMatchmaking()->GetLobbyOwner(ToSteamID(lid)) == SteamUser()->GetSteamID()) {
                 SteamMatchmaking()->SetLobbyMemberLimit(ToSteamID(lid), m_currentRoom.max_slots);
@@ -2005,14 +2344,31 @@ void SteamworksHLE::OnLobbyChatUpdate(LobbyChatUpdate_t* pCallback) {
                 hook(lid, leftMember);
             }
         }
+        if (newOwnerSid != 0 && newOwnerSid != prevOwnerSid) {
+            LOG_INFO(Lib_NpMatching2,
+                     "[SteamworksHLE] Lobby {} host migrated: {} -> {} (member_id={})",
+                     lid, prevOwnerSid, newOwnerSid, newOwnerMid);
+            OwnerChangedHook ownerHook;
+            {
+                std::lock_guard hlock(m_hooksMutex);
+                ownerHook = m_onOwnerChanged;
+            }
+            if (ownerHook) {
+                ownerHook(lid, prevOwnerSid, newOwnerSid, newOwnerMid);
+            }
+        }
     }
 }
 
 void SteamworksHLE::OnLobbyDataUpdate(LobbyDataUpdate_t* pCallback) {
     if (!pCallback || !pCallback->m_bSuccess) return;
     const uint64_t lid = pCallback->m_ulSteamIDLobby;
+    uint64_t prevOwnerSid = 0;
+    uint64_t newOwnerSid = 0;
+    uint16_t newOwnerMid = 0;
     if (lid == m_currentLobbyId.load(std::memory_order_acquire)) {
         std::lock_guard lock(m_roomMutex);
+        prevOwnerSid = m_currentRoom.owner_steam_id;
         auto updated = ReadLobbyMetadataFromSteam(ToSteamID(lid));
         m_currentRoom.ext_search_ints = std::move(updated.ext_search_ints);
         m_currentRoom.ext_search_bins = std::move(updated.ext_search_bins);
@@ -2020,6 +2376,24 @@ void SteamworksHLE::OnLobbyDataUpdate(LobbyDataUpdate_t* pCallback) {
         m_currentRoom.int_bins = std::move(updated.int_bins);
         m_currentRoom.flags = updated.flags;
         m_currentRoom.passwd_slot_mask = updated.passwd_slot_mask;
+        RefreshMembersFromSteamLobbyLocked(ToSteamID(lid));
+        newOwnerSid = m_currentRoom.owner_steam_id;
+        for (const auto& m : m_currentRoom.members) {
+            if (m.steam_id == newOwnerSid) {
+                newOwnerMid = m.member_id;
+                break;
+            }
+        }
+    }
+    if (newOwnerSid != 0 && newOwnerSid != prevOwnerSid) {
+        OwnerChangedHook ownerHook;
+        {
+            std::lock_guard hlock(m_hooksMutex);
+            ownerHook = m_onOwnerChanged;
+        }
+        if (ownerHook) {
+            ownerHook(lid, prevOwnerSid, newOwnerSid, newOwnerMid);
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 # RecompLauncher & Recomp Achievements Guide
 
-JoJo's Bizarre Adventure: Eyes of Heaven PC Port (`v1.3.0`) supports **RecompLauncher** out of the box on both **Windows** and **Linux**, while keeping standalone installations using their normal folder.
+JoJo's Bizarre Adventure: Eyes of Heaven PC Port (`v1.3.1`) supports **RecompLauncher** out of the box on both **Windows** and **Linux**, while keeping standalone installations using their normal folder.
 
 ## Easy Setup (RecompLauncher)
 

@@ -30,6 +30,10 @@ bool IsStaticPatchingEnabled() noexcept;
 
 namespace Core {
 
+/// Returns true on Intel x86_64 CPUs where AMD-compatible RCPPS/RSQRTPS translation is needed
+/// to prevent multiplayer physics/position desyncs against AMD hosts.
+bool IsIntelCpuHost() noexcept;
+
 // Windows static guest red-zone protection
 struct RedZonePatchResult {
     u64 function_count{};

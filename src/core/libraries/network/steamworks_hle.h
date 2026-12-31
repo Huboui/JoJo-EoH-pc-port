@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #ifndef EOH_NO_STEAMWORKS_SDK
@@ -151,6 +152,8 @@ public:
                                   const std::vector<SteamRoomBinAttr>& binAttrs);
     bool SendRoomMessage(uint64_t roomId, uint16_t castType,
                          const std::vector<uint16_t>& dstMembers, const void* msg, size_t len);
+    bool KickRoomMember(uint64_t roomId, uint16_t targetMemberId, bool blockRejoin);
+    bool GrantRoomOwner(uint64_t roomId, uint16_t newOwnerMemberId);
 
     // Event hooks into libSceNpMatching2 / libSceNpSignaling / SystemService
     using MemberEventHook = std::function<void(uint64_t roomId, const SteamRoomMember& member)>;
@@ -159,9 +162,14 @@ public:
                                                uint16_t castType, const std::vector<uint8_t>& msg)>;
     using InviteHook = std::function<void(uint64_t lobbyId, const std::string& sessionId,
                                           const std::string& inviterOnlineId, uint64_t inviterSteamId)>;
+    using OwnerChangedHook = std::function<void(uint64_t roomId, uint64_t prevOwnerSid,
+                                                uint64_t newOwnerSid, uint16_t newOwnerMemberId)>;
+    using SelfKickedHook = std::function<void(uint64_t roomId)>;
 
     void SetMatching2Hooks(MemberEventHook onMemberJoined, MemberEventHook onMemberLeft,
-                           RoomMessageHook onRoomMessage, InviteHook onInviteAccepted);
+                           RoomMessageHook onRoomMessage, InviteHook onInviteAccepted,
+                           OwnerChangedHook onOwnerChanged = nullptr,
+                           SelfKickedHook onSelfKicked = nullptr);
 
     // Virtual Peer IPv4 Mapping (10.0.0.0/24: 10.0.0.1 = Host, 10.0.0.2..4 = Clients)
     bool IsVirtualPeerIp(uint32_t ipNbo) const;
@@ -252,6 +260,8 @@ private:
 
     mutable std::mutex m_roomMutex;
     SteamRoomMetadata m_currentRoom{};
+    uint64_t m_logicalOwnerSteamId{0};
+    std::unordered_set<uint64_t> m_kickedBlockedSteamIds;
     bool m_hasPendingCreate{false};
     bool m_openOverlayOnCreate{false};
     std::chrono::steady_clock::time_point m_pendingCreateDeadline{};
@@ -271,6 +281,8 @@ private:
     MemberEventHook m_onMemberLeft;
     RoomMessageHook m_onRoomMessage;
     InviteHook m_onInviteAccepted;
+    OwnerChangedHook m_onOwnerChanged;
+    SelfKickedHook m_onSelfKicked;
     bool m_hasPendingInviteDelivery{false};
     uint64_t m_pendingInviteLobbyId{0};
     std::string m_pendingInviteSessionId;

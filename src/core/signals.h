@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <filesystem>
 #include <set>
 #include <signal.h>
 #include "common/singleton.h"
@@ -21,6 +22,9 @@ using IllegalInstructionHandler = bool (*)(void* context);
 #ifndef _WIN32
 void SignalHandler(int sig, siginfo_t* info, void* raw_context);
 #endif
+
+/// Sets the directory where fallback crash reports (crash_log.txt) are appended.
+void SetCrashLogDirectory(const std::filesystem::path& dir) noexcept;
 
 /// Receives OS signals and dispatches to the appropriate handlers.
 class SignalDispatch {

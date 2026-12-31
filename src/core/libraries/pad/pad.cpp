@@ -475,12 +475,9 @@ int PS4_SYSV_ABI scePadRead(s32 handle, OrbisPadData* pData, s32 num) {
     auto& controller = *controller_ptr;
 
     if (controller.m_sdl_gamepad == nullptr) {
-        static std::atomic<u64> s_last_hotplug{0};
-        const u64 now = SDL_GetTicks();
-        u64 prev = s_last_hotplug.load(std::memory_order_relaxed);
-        if (now - prev > 1000 && s_last_hotplug.compare_exchange_strong(prev, now)) {
-            Common::Singleton<GameControllers>::Instance()->TryOpenSDLControllers();
-        }
+        // Hotplugging is handled event-driven via SDL_EVENT_GAMEPAD_ADDED / REMOVED in
+        // WindowSDL::WaitEvent(). Avoid periodic SDL_GetGamepads() scans here because they
+        // stall keyboard-only play on Windows every second.
     }
 
     controller.PollDirectHardware();

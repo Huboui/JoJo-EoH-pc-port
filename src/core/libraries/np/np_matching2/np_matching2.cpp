@@ -942,6 +942,22 @@ int PS4_SYSV_ABI sceNpMatching2GetUserInfoList(OrbisNpMatching2ContextId ctxId,
 int PS4_SYSV_ABI sceNpMatching2GrantRoomOwner(OrbisNpMatching2ContextId ctxId, void* reqParam,
                                               void* optParam, s32* reqId) {
     LOG_INFO(Lib_NpMatching2, "called, ctxId = {}", ctxId);
+    if (!IsInitialized()) {
+        return ORBIS_NP_MATCHING2_ERROR_NOT_INITIALIZED;
+    }
+    if (!reqParam || !reqId) {
+        return ORBIS_NP_MATCHING2_ERROR_INVALID_ARGUMENT;
+    }
+    auto ctx = NpHandler::GetInstance().GetMatching2ContextManager().Get(ctxId);
+    if (!ctx) {
+        return ORBIS_NP_MATCHING2_ERROR_INVALID_CONTEXT_ID;
+    }
+    const auto* req = static_cast<const OrbisNpMatching2GrantRoomOwnerRequest*>(reqParam);
+    auto* opt = static_cast<OrbisNpMatching2RequestOptParam*>(optParam);
+    StoreRequestCallback(ctx, opt);
+    const OrbisNpMatching2RequestId outReqId = AllocRequestId();
+    *reqId = outReqId;
+    MmGrantRoomOwner(ctxId, outReqId, *req);
     return ORBIS_OK;
 }
 

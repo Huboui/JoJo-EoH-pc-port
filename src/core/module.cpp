@@ -6,6 +6,7 @@
 #include "common/arch.h"
 #include "common/assert.h"
 #include "common/logging/log.h"
+#include "common/platform_detect.h"
 #include "common/memory_patcher.h"
 #include "common/sha1.h"
 #include "common/string_util.h"
@@ -184,7 +185,11 @@ void Module::LoadModuleToMemory(u32& max_tls_index) {
     // useful because Windows uses it for guest red-zone protection, and macOS to apply its CPU
     // patches, but now used on all OSes to patch 4-byte instructions
 #if defined(_WIN32)
-    const bool use_static_patching = WindowsGuestRedZoneProtection::IsStaticPatchingEnabled();
+    // Always run static CPU patching on non-ARM64 Intel CPUs so AMD-compatible RCPPS/RSQRTPS
+    // translation prevents 3p/4p battle desyncs even when red-zone patching is disabled.
+    const bool use_static_patching =
+        !Common::IsRunningOnArm64Host() &&
+        (WindowsGuestRedZoneProtection::IsStaticPatchingEnabled() || IsIntelCpuHost());
 #else
     constexpr bool use_static_patching = true;
 #endif

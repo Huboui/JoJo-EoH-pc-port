@@ -2252,6 +2252,76 @@ static void InstallSteamMatching2Hooks() {
             NpHandler::GetInstance().PostSessionInvitationEvent(
                 1000, resolvedSessionId, "1", myId, inviterOnlineId,
                 static_cast<OrbisNpAccountId>(inviterSteamId));
+        },
+        // onOwnerChanged (host migration or explicit GrantRoomOwner)
+        [findActiveCtx](uint64_t roomId, uint64_t prevOwnerSid, uint64_t newOwnerSid,
+                        uint16_t newOwnerMemberId) {
+            auto ctx = findActiveCtx();
+            if (!ctx) return;
+
+            const uint64_t mySid = Libraries::Network::SteamworksHLE::Instance().GetMySteamId();
+            u16 prevOwnerMid = 0;
+            {
+                auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
+                if (auto it = cache->rooms.find(roomId); it != cache->rooms.end()) {
+                    auto& rc = it->second;
+                    for (auto& [mid, mc] : rc.members) {
+                        if ((mc.flag_attr & 0x1u) != 0 || mc.account_id == prevOwnerSid) {
+                            prevOwnerMid = mid;
+                        }
+                        const bool isNewOwner = (mid == newOwnerMemberId) ||
+                                                (newOwnerSid != 0 && mc.account_id == newOwnerSid);
+                        mc.flag_attr = isNewOwner ? (mc.flag_attr | 0x1u) : (mc.flag_attr & ~0x1u);
+                    }
+                    rc.owner = (newOwnerSid != 0 && newOwnerSid == mySid);
+                    if (newOwnerMemberId != 0) {
+                        rc.signaling_main_member = newOwnerMemberId;
+                    }
+                }
+            }
+
+            auto* g_owner = GuestMemoryPool::Allocate<OrbisNpMatching2RoomOwnerUpdateInfo>();
+            g_owner->prevOwner = prevOwnerMid;
+            g_owner->newOwner = newOwnerMemberId;
+            g_owner->eventCause = ORBIS_NP_MATCHING2_EVENT_CAUSE_GRANT_OWNER_ACTION;
+
+            PendingEvent ev{};
+            ev.type = PendingEvent::ROOM_EVENT_CB;
+            ev.ctx_id = ctx->ctx_id;
+            ev.context_owner = ctx;
+            ev.fire_at = std::chrono::steady_clock::now();
+            ev.room_id = roomId;
+            ev.room_event = ORBIS_NP_MATCHING2_ROOM_EVENT_ROOM_OWNER_CHANGED;
+            ev.room_event_data = g_owner;
+            ScheduleEvent(std::move(ev));
+        },
+        // onSelfKicked (authorized host kicked local player)
+        [findActiveCtx](uint64_t roomId) {
+            auto ctx = findActiveCtx();
+            if (!ctx) return;
+
+            {
+                auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
+                cache->rooms.erase(roomId);
+                cache->peers.clear();
+            }
+            if (ctx->room_id == roomId) {
+                ctx->room_id = 0;
+            }
+
+            auto* g_upd = GuestMemoryPool::Allocate<OrbisNpMatching2RoomUpdate>();
+            g_upd->eventCause = ORBIS_NP_MATCHING2_EVENT_CAUSE_KICKOUT_ACTION;
+            g_upd->errorCode = ORBIS_OK;
+
+            PendingEvent ev{};
+            ev.type = PendingEvent::ROOM_EVENT_CB;
+            ev.ctx_id = ctx->ctx_id;
+            ev.context_owner = ctx;
+            ev.fire_at = std::chrono::steady_clock::now();
+            ev.room_id = roomId;
+            ev.room_event = ORBIS_NP_MATCHING2_ROOM_EVENT_KICKEDOUT;
+            ev.room_event_data = g_upd;
+            ScheduleEvent(std::move(ev));
         });
 }
 

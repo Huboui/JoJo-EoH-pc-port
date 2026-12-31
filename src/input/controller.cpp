@@ -36,6 +36,9 @@ std::array<SDL_Gamepad*, 4> s_sdl_pads{nullptr, nullptr, nullptr, nullptr};
 typedef DWORD(WINAPI* PFN_XInputGetState)(DWORD dwUserIndex, XINPUT_STATE* pState);
 static PFN_XInputGetState s_pfnXInputGetState = nullptr;
 static std::once_flag s_xinput_once;
+// Track XInput slot presence so empty slots are never polled on every frame (polling
+// disconnected XInput slots on Windows stalls the HID stack and drops frames on keyboard play).
+static std::array<std::atomic<bool>, 4> s_xinput_slot_maybe_present{true, true, true, true};
 
 static void InitXInput() {
     std::call_once(s_xinput_once, []() {
@@ -205,8 +208,15 @@ void GameController::PollDirectHardware() {
         const int slot_begin = is_primary_player ? 0 : xslot;
         const int slot_end = is_primary_player ? 4 : (xslot + 1);
         for (int s = slot_begin; s < slot_end; ++s) {
+            if (!s_xinput_slot_maybe_present[s].load(std::memory_order_acquire)) {
+                continue;
+            }
             XINPUT_STATE xstate{};
-            if (s_pfnXInputGetState(static_cast<DWORD>(s), &xstate) != ERROR_SUCCESS) {
+            const DWORD xres = s_pfnXInputGetState(static_cast<DWORD>(s), &xstate);
+            if (xres != ERROR_SUCCESS) {
+                if (xres == ERROR_DEVICE_NOT_CONNECTED) {
+                    s_xinput_slot_maybe_present[s].store(false, std::memory_order_release);
+                }
                 continue;
             }
             have_input = true;
@@ -567,6 +577,12 @@ bool GameController::SetVibration(u8 smallMotor, u8 largeMotor) {
 }
 
 static bool is_first_check = true;
+
+void NotifyControllerHardwareChanged() noexcept {
+    for (auto& present : s_xinput_slot_maybe_present) {
+        present.store(true, std::memory_order_release);
+    }
+}
 
 void GameControllers::TryOpenSDLControllers() {
     using namespace Libraries::UserService;

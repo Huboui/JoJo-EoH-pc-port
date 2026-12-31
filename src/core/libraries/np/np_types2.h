@@ -714,6 +714,14 @@ struct OrbisNpMatching2LeaveRoomResponse {
     OrbisNpMatching2RoomId roomId;
 };
 
+// GrantRoomOwner request
+struct OrbisNpMatching2GrantRoomOwnerRequest {
+    OrbisNpMatching2RoomId roomId;
+    OrbisNpMatching2RoomMemberId memberId;
+    u8 padding[6];
+    OrbisNpMatching2PresenceOptionData optData;
+};
+
 // KickoutRoomMember request
 struct OrbisNpMatching2KickoutRoomMemberRequest {
     OrbisNpMatching2RoomId roomId;
@@ -967,6 +975,15 @@ struct OrbisNpMatching2RoomUpdate {
     OrbisNpMatching2EventCause eventCause;
     u8 padding[3];
     s32 errorCode;
+    OrbisNpMatching2PresenceOptionData optData;
+};
+
+// Room owner change notification payload (ORBIS_NP_MATCHING2_ROOM_EVENT_ROOM_OWNER_CHANGED)
+struct OrbisNpMatching2RoomOwnerUpdateInfo {
+    OrbisNpMatching2RoomMemberId prevOwner;
+    OrbisNpMatching2RoomMemberId newOwner;
+    OrbisNpMatching2EventCause eventCause;
+    u8 padding[3];
     OrbisNpMatching2PresenceOptionData optData;
 };
 

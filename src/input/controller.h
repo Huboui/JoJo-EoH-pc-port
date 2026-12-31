@@ -130,6 +130,8 @@ private:
     RingBufferQueue<State> m_states_queue;
 };
 
+void NotifyControllerHardwareChanged() noexcept;
+
 class GameControllers {
     std::array<std::unique_ptr<GameController>, 5> controllers;
     std::atomic<bool> m_open_queued{false};

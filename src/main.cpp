@@ -34,6 +34,7 @@
 #include "core/ipc/ipc.h"
 #include "core/libraries/network/steamworks_hle.h"
 #include "core/recomp_launcher.h"
+#include "core/signals.h"
 #include "core/user_settings.h"
 #include "emulator.h"
 #include "imgui/big_picture/big_picture.h"
@@ -445,21 +446,57 @@ int main(int argc, char* argv[]) {
     if (waitPid)
         Core::Debugger::WaitForPid(*waitPid);
 
+    // Resolve executable directory cleanly so portable logs/config always live beside the exe.
+    std::filesystem::path effectiveExeDir;
+#ifdef _WIN32
+    {
+        wchar_t exeBuf[MAX_PATH]{};
+        const DWORD exeLen = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
+        if (exeLen > 0 && exeLen < MAX_PATH) {
+            effectiveExeDir = std::filesystem::path(exeBuf).parent_path();
+        }
+    }
+#endif
+    if (effectiveExeDir.empty() && argc > 0 && argv[0] != nullptr) {
+        effectiveExeDir = std::filesystem::path(argv[0]).parent_path();
+    }
+    if (effectiveExeDir.empty()) {
+        std::error_code cwd_ec;
+        effectiveExeDir = std::filesystem::current_path(cwd_ec);
+    }
+
     // Detect RecompLauncher and redirect managed data paths before setting up logs or config
     const bool recompLauncherActive = Core::RecompLauncher::Initialize(recompDataDir);
+    bool portableLogActive = false;
     if (recompLauncherActive) {
         SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "0");
+    } else {
+        // Place logs directly inside the portable folder (<exe_dir>/logs) when writable.
+        std::error_code log_ec;
+        const auto portableLogDir = effectiveExeDir / "logs";
+        std::filesystem::create_directories(portableLogDir, log_ec);
+        if (!log_ec && std::filesystem::is_directory(portableLogDir, log_ec)) {
+            const auto probe = portableLogDir / ".write_probe";
+            std::ofstream probe_out(probe, std::ios::binary | std::ios::trunc);
+            if (probe_out.is_open()) {
+                probe_out.close();
+                std::filesystem::remove(probe, log_ec);
+                Common::FS::SetUserPath(Common::FS::PathType::LogDir, portableLogDir);
+                portableLogActive = true;
+            }
+        }
     }
+    Core::SetCrashLogDirectory(Common::FS::GetUserPath(Common::FS::PathType::LogDir));
 
     // Initialize main log with default config
     Common::Log::Setup(recompLauncherActive ? "shad_log.log" : "shadps4.log");
+    if (portableLogActive) {
+        LOG_INFO(Debug, "Portable log directory active: ./logs (shad_log.txt, crash_log.txt)");
+    }
 
     LOG_INFO(Debug, "Run: {}", fmt::join(std::span(argv, argc), " "));
 
     // Load launcher_config.toml (fallback: launcher_config.json) and sync input bindings
-    const std::filesystem::path exeDir = std::filesystem::path(argv[0]).parent_path();
-    const std::filesystem::path effectiveExeDir =
-        exeDir.empty() ? std::filesystem::current_path() : exeDir;
     const bool hasLauncherConfig =
         !recompLauncherActive &&
         (std::filesystem::exists(effectiveExeDir / "launcher_config.toml") ||

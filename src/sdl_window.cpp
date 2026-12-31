@@ -14,6 +14,7 @@
 #include "common/elf_info.h"
 #include "common/io_file.h"
 #include "common/logging/formatter.h"
+#include "common/platform_detect.h"
 #include "common/scope_exit.h"
 #include "core/debug_state.h"
 #include "core/devtools/layer.h"
@@ -127,6 +128,11 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
         LOG_ERROR(Input, "Failed to initialize SDL camera subsystem: {}", SDL_GetError());
     }
 #endif
+    // Request a low-latency device period matching PS4's 256-sample grain (~5.3 ms at 48 kHz)
+    // so sound effects start evenly and play sooner than SDL's default buffer (~21 ms).
+    // Use 512 samples (~10.7 ms) on ARM64 Prism to prevent underruns.
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES,
+                Common::IsRunningOnArm64Host() ? "512" : "256");
     SDL_InitSubSystem(SDL_INIT_AUDIO);
 
     SDL_PropertiesID props = SDL_CreateProperties();
@@ -281,6 +287,7 @@ void WindowSDL::WaitEvent() {
         break;
     case SDL_EVENT_GAMEPAD_ADDED:
     case SDL_EVENT_GAMEPAD_REMOVED:
+        Input::NotifyControllerHardwareChanged();
         controllers->TryOpenSDLControllers();
         if (event.type == SDL_EVENT_GAMEPAD_ADDED && (*controllers)[0]->m_sdl_gamepad) {
             Input::GlyphManager::Instance().NotifyGamepadConnected((*controllers)[0]->m_sdl_gamepad);
